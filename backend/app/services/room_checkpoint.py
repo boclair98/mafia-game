@@ -64,8 +64,16 @@ def encode_room(room, *, saved_at: float | None = None) -> dict:
     body = {name: getattr(room, name) for name in ROOM_FIELDS}
     body.update({name: list(getattr(room, name)) for name in DEQUES})
     body.update({name: sorted(getattr(room, name)) for name in SETS})
+    # Keep the strict v1 player schema readable on rollback. Like best_score,
+    # social_actions is optional per-seat result metadata. A count alone has
+    # no round so legacy servers never count it as a submitted reconstruction.
+    body["scene_results"] = dict(room.scene_results)
     players = []
     for player in room.players.values():
+        if player.social_actions:
+            body["scene_results"][player.id] = {
+                **room.scene_results.get(player.id, {}), "social_actions": player.social_actions,
+            }
         values = {name: getattr(player, name) for name in PLAYER_FIELDS}
         values["coders_id"] = str(player.coders_id) if player.coders_id else None
         players.append(values)
@@ -84,6 +92,46 @@ def encode_room(room, *, saved_at: float | None = None) -> dict:
 
 def checkpoint_signature(payload: dict) -> str:
     return json.dumps([payload["room"], payload["players"]], sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def _restore_activity(room) -> None:
+    from app.game import MAX_SOCIAL_ACTIONS
+
+    # Strip transport-only metadata without mutating the durable checkpoint
+    # or passing it into scene_result projections.
+    room.scene_results = dict(room.scene_results)
+    for pid, result in list(room.scene_results.items()):
+        if not isinstance(result, dict):
+            raise InvalidCheckpoint("checkpoint_scene_result")
+        if "social_actions" not in result:
+            continue
+        result = dict(result)
+        count = result.pop("social_actions")
+        if type(count) is not int or not 0 <= count <= MAX_SOCIAL_ACTIONS:
+            raise InvalidCheckpoint("checkpoint_social_actions")
+        if pid in room.players:
+            room.players[pid].social_actions = count
+        if result:
+            room.scene_results[pid] = result
+        else:
+            del room.scene_results[pid]
+
+    # Older saves may contain no count, or a stale one after rollback.
+    # Retained records are a lower bound, never an extra grant.
+    sources = (
+        (room.questions, "from_id"), (room.claims, "speaker_id"),
+        (room.oaths.values(), "owner_id"), (room.contracts.values(), "owner_id"),
+        (room.ghost_echoes, "owner_id"),
+    )
+    retained: dict[str, int] = {}
+    for records, field in sources:
+        for record in records:
+            if not isinstance(record, dict) or not isinstance(record.get(field), str):
+                raise InvalidCheckpoint("checkpoint_activity")
+            pid = record[field]
+            retained[pid] = retained.get(pid, 0) + 1
+    for pid, player in room.players.items():
+        player.social_actions = max(player.social_actions, min(MAX_SOCIAL_ACTIONS, retained.get(pid, 0)))
 
 
 def decode_room(payload: dict):
@@ -162,6 +210,7 @@ def decode_room(payload: dict):
         player = Player(**values, ws=None, socket_owner=None, voice=False, last_command_at=0.0)
         keys.add(player.key)
         room.players[player.id] = player
+    _restore_activity(room)
     ids = set(room.players)
     if room.round < 0 or any(key not in ids or not isinstance(value, str) or value not in ids for key, value in room.actions.items()):
         raise InvalidCheckpoint("checkpoint_action_identity")

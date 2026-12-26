@@ -5,6 +5,7 @@ test.use({ trace: "off" });
 
 type InstrumentedWindow = Window & {
   __qaVoicePeers: RTCPeerConnection[];
+  __qaTracks: MediaStreamTrack[];
   __qaGameSockets: WebSocket[];
 };
 
@@ -12,6 +13,14 @@ async function instrument(page: Page) {
   await page.addInitScript(() => {
     const debug = window as unknown as InstrumentedWindow;
     debug.__qaVoicePeers = [];
+    debug.__qaTracks = [];
+    const devices = navigator.mediaDevices;
+    const capture = devices.getUserMedia.bind(devices);
+    devices.getUserMedia = async (constraints) => {
+      const stream = await capture(constraints);
+      debug.__qaTracks.push(...stream.getAudioTracks());
+      return stream;
+    };
     debug.__qaGameSockets = [];
     const NativePeer = window.RTCPeerConnection;
     window.RTCPeerConnection = class extends NativePeer {
@@ -93,6 +102,9 @@ test("two synthetic microphones receive RTP and recover muted voice intent", asy
     await guest.locator(".join-enter-button").click();
     await expect(guest.locator(".game-shell")).toBeVisible();
     await expect.poll(() => hostGame.state()?.players.filter(player => !player.bot).length).toBe(2);
+    const tracks = (page: Page) => page.evaluate(() =>
+      (window as unknown as InstrumentedWindow).__qaTracks.map(track => track.readyState));
+    for (const page of [host, guest]) expect(await tracks(page)).toEqual([]);
     await host.getByRole("button", { name: "음성 참여", exact: true }).click();
     await guest.getByRole("button", { name: "음성 참여", exact: true }).click();
     await expect(host.getByTestId("voice-status")).toHaveAttribute("data-connected-peers", "1", { timeout: 30_000 });
@@ -112,14 +124,21 @@ test("two synthetic microphones receive RTP and recover muted voice intent", asy
 
     await host.getByRole("button", { name: "마이크 끄기", exact: true }).click();
     await expect(host.getByRole("button", { name: "마이크 켜기", exact: true })).toHaveAttribute("aria-pressed", "false");
+    const originalId = hostGame.state()?.me.id;
+    expect(originalId).toBeTruthy();
     await hostContext.setOffline(true);
     await host.evaluate(() => window.dispatchEvent(new Event("offline")));
     await expect(host.getByTestId("voice-status")).toHaveAttribute("data-connected-peers", "0");
+    const message = "잠시 자리를 비운 동안 남긴 기록";
+    const chat = guest.locator("#table-chat-input");
+    await chat.fill(message);
+    await chat.press("Enter");
+    await expect.poll(() => guestGame.state()?.chat.filter(m => m.text === message).length).toBe(1);
     await hostContext.setOffline(false);
     await host.evaluate(() => window.dispatchEvent(new Event("online")));
     await expect.poll(() => hostGame.welcomes(), { timeout: 30_000 }).toBeGreaterThan(1);
-    // Lobby disconnects release a seat by design. Active-game seat identity is
-    // verified separately by the real process-kill recovery tool.
+    await expect.poll(() => hostGame.state()?.chat.filter(m => m.text === message).length).toBe(1);
+    expect(hostGame.state()?.me.id).toBe(originalId);
     await expect.poll(() => hostGame.state()?.players.filter(player => player.n === "음성검사관A").length).toBe(1);
     await expect(host.getByTestId("voice-status")).toHaveAttribute("data-connected-peers", "1", { timeout: 30_000 });
     await expect(host.getByRole("button", { name: "마이크 켜기", exact: true })).toHaveAttribute("aria-pressed", "false");
@@ -129,6 +148,13 @@ test("two synthetic microphones receive RTP and recover muted voice intent", asy
     await host.getByTestId("voice-retry").click();
     await expect(host.getByTestId("voice-status")).toHaveAttribute("data-connected-peers", "1", { timeout: 30_000 });
     expect(guestGame.state()?.players.some(player => player.id === hostGame.state()?.me.id)).toBe(true);
+    await expect(host.locator(".chat-message").filter({ hasText: message })).toHaveCount(1);
+    for (const page of [host, guest]) {
+      expect(await tracks(page)).toContain("live");
+      await page.getByRole("button", { name: "방을 나가고 홈으로" }).click();
+      await expect(page.locator(".case-paths")).toBeVisible();
+      await expect.poll(async () => (await tracks(page)).filter(state => state !== "ended")).toHaveLength(0);
+    }
     expect(errors).toEqual([]);
   } finally {
     await hostContext.close();

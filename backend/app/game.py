@@ -37,6 +37,7 @@ else:
 
 MIN_PLAYERS = 4
 MAX_PLAYERS = 12
+MAX_SOCIAL_ACTIONS = 20
 VOICE_MAX_PARTICIPANTS = 12
 PACE_SECONDS = {
     # A guided first case is deliberately short enough to finish in one sitting
@@ -287,6 +288,11 @@ class Player:
     voice: bool = False
     # Local grace deadlines restart when a lobby is recovered.
     lobby_release_at: float = 0.0
+    social_actions: int = 0
+
+    def credit_social_action(self) -> None:
+        # Scoring spans the whole case, unlike the rolling public feeds.
+        self.social_actions = min(self.social_actions + 1, MAX_SOCIAL_ACTIONS)
 
 
 class Room:
@@ -1087,6 +1093,7 @@ class Room:
             player.ready = False
             player.intel.clear()
             player.score = 0
+            player.social_actions = 0
             player.mission = random.choice(MISSIONS)
             player.last_chat_at = 0.0
             player.last_reaction_at = 0.0
@@ -1190,6 +1197,7 @@ class Room:
             player.intel.clear()
             player.mission = ""
             player.score = 0
+            player.social_actions = 0
         self.case_solution.clear()
         self.case_grade = ""
         self.case_badges.clear()
@@ -1353,6 +1361,7 @@ class Room:
         if now - asker.last_chat_at < 1.2:
             return "질문을 너무 빠르게 보내고 있습니다."
         asker.last_chat_at = now
+        asker.credit_social_action()
         self.questions.append({
             "id": secrets.token_hex(4), "from": asker.nick, "from_id": asker.id,
             "speaker_id": speaker.id, "text": text, "round": self.round,
@@ -1371,6 +1380,7 @@ class Room:
         if any(item["round"] == self.round and item["speaker_id"] == pid for item in self.claims):
             return "이번 심문에서는 공식 진술을 한 번만 봉인할 수 있습니다."
         line = f"공식 진술 — {speaker.nick}: {text}"
+        speaker.credit_social_action()
         self.claims.append({
             "id": secrets.token_hex(4), "speaker_id": pid, "speaker": speaker.nick,
             "text": text, "round": self.round, "at": int(time.time() * 1000),
@@ -1838,6 +1848,7 @@ class Room:
             return "살아 있는 다른 용의자를 선택해 주세요."
         if self.oaths.get(pid, {}).get("round") == self.round:
             return "이번 라운드의 맹세는 이미 봉인되었습니다."
+        player.credit_social_action()
         self.oaths[pid] = {
             "id": secrets.token_hex(5), "owner_id": pid, "owner": player.nick,
             "target_id": target.id, "target": target.nick, "text": text,
@@ -1858,6 +1869,8 @@ class Room:
             return "살아 있는 다른 용의자를 선택해 주세요."
         if len(text) < 5:
             return "계약 내용을 다섯 글자 이상 입력해 주세요."
+        if self.contracts.get(pid, {}).get("round") != self.round:
+            player.credit_social_action()
         self.contracts[pid] = {"id": secrets.token_hex(5), "owner_id": pid, "owner": player.nick, "target_id": target.id, "target": target.nick, "text": text, "round": self.round, "accepted": None}
         self._moment("contract", "비밀 계약이 봉인되었습니다.", actor=pid, target=target.id)
         if target.is_bot:
@@ -1897,6 +1910,7 @@ class Room:
             "text": text, "round": self.round, "at": int(time.time() * 1000),
         }
         self.ghost_echoes.append(echo)
+        player.credit_social_action()
         self.ghost_echo_marks.add(mark)
         self._record("사망자의 유령 메시지가 사건 파일에 남았습니다.")
         self._moment("ghost_echo", "새로운 유령 메시지가 기록되었습니다.", actor=pid)
@@ -2214,6 +2228,7 @@ class Room:
                     self._remember_ai(bot, "공개 약속을 지켜보는 중", target, "trust")
                 if not any(item["round"] == self.round and item["speaker_id"] == bot.id for item in self.claims):
                     claim = f"제 판단은 {target.nick}님을 우선 확인해야 한다는 것입니다." if target else line
+                    bot.credit_social_action()
                     self.claims.append({
                         "id": secrets.token_hex(4), "speaker_id": bot.id,
                         "speaker": bot.nick, "text": claim, "round": self.round,
@@ -2587,14 +2602,6 @@ class Room:
 
     def _freeze_score_results(self) -> None:
         """Freeze result data before rematch can replace roles and the case."""
-        def social_actions_for(player_id: str) -> int:
-            questions = sum(1 for item in self.questions if item.get("from_id") == player_id)
-            claims = sum(1 for item in self.claims if item.get("speaker_id") == player_id)
-            oaths = sum(1 for item in self.oaths.values() if item.get("owner_id") == player_id)
-            contracts = sum(1 for item in self.contracts.values() if item.get("owner_id") == player_id)
-            echoes = sum(1 for item in self.ghost_echoes if item.get("owner_id") == player_id)
-            return min(20, questions + claims + oaths + contracts + echoes)
-
         for player in self.players.values():
             if player.coders_id is None or player.score <= 0 or player.role == "spectator":
                 continue
@@ -2611,7 +2618,7 @@ class Room:
                     "mode": "solo" if self.mode == "solo" else "party",
                     "winner": str(self.winner or "unknown"), "score": int(player.score),
                     "grade": str(self.case_grade or "C"), "won": won,
-                    "timeline_score": scene_score, "social_actions": social_actions_for(player.id),
+                    "timeline_score": scene_score, "social_actions": player.social_actions,
                     "badges": [str(item.get("id")) for item in self.case_badges if item.get("id")],
                 },
             })
@@ -3002,64 +3009,66 @@ class Room:
             await self.commit()
             await self._broadcast_committed()
 
-    async def _broadcast_committed(self) -> None:
-        """Send changed snapshots without letting slow sockets pile up.
-
-        The ticker still runs once per second so phase deadlines remain precise,
-        but most ticks produce an identical state payload. Suppressing duplicate
-        frames cuts bandwidth and JSON work for large rooms. Each recipient has
-        its own cache because private roles and intel are viewer-specific.
-        """
+    async def _broadcast_committed(self, *, only: Player | None = None) -> None:
+        """Publish committed state. A personal acknowledgement never updates a peer's cache."""
         async with self._broadcast_lock:
-            sends = []
-            for player in list(self.players.values()):
-                socket = player.ws
-                if not player.connected or socket is None:
-                    continue
-                notice = self._voice_notices.pop(player.id, None)
-                if notice:
-                    try:
-                        await asyncio.wait_for(socket.send_text(json.dumps({"t": "notice", "message": notice}, ensure_ascii=False)), timeout=settings.broadcast_timeout)
-                    except Exception:
+            recipients = [only] if only is not None else list(self.players.values())
+            while recipients:
+                pending = []
+                for player in recipients:
+                    socket = player.ws
+                    if not player.connected or socket is None:
                         continue
-                state = self._state_for(player)
-                # Clock calibration changes on every read, but must not turn
-                # unchanged rooms back into a per-second snapshot flood.
-                calibration = state.pop("server_now")
-                comparison = json.dumps(
-                    state,
-                    ensure_ascii=False,
-                    separators=(",", ":"),
-                )
-                if self._last_broadcast_payloads.get(player.id) == comparison:
-                    continue
-                self._last_broadcast_payloads[player.id] = comparison
-                state["server_now"] = calibration
-                payload = json.dumps(state, ensure_ascii=False, separators=(",", ":"))
+                    notice = self._voice_notices.pop(player.id, None)
+                    state = self._state_for(player)
+                    # Calibration alone shouldn't cause one full snapshot per second.
+                    calibration = state.pop("server_now")
+                    comparison = json.dumps(state, ensure_ascii=False, separators=(",", ":"))
+                    payload = None
+                    if self._last_broadcast_payloads.get(player.id) != comparison:
+                        self._last_broadcast_payloads[player.id] = comparison
+                        state["server_now"] = calibration
+                        payload = json.dumps(state, ensure_ascii=False, separators=(",", ":"))
+                    if payload or notice:
+                        pending.append(self._deliver(player, socket, notice, payload))
+                if not pending or not any(await asyncio.gather(*pending)):
+                    return
 
-                async def deliver(
-                    recipient: Player = player,
-                    recipient_socket: WebSocket = socket,
-                    snapshot: str = payload,
-                ) -> None:
-                    try:
-                        await asyncio.wait_for(
-                            recipient_socket.send_text(snapshot),
-                            timeout=settings.broadcast_timeout,
-                        )
-                    except Exception:
-                        # A dead/slow client must not hold up every other player.
-                        # Do not clear a socket that was already replaced by a
-                        # fast reconnect while this send was in flight.
-                        if recipient.ws is recipient_socket:
-                            recipient.connected = False
-                            recipient.ws = None
-                            if self._store is not None and not self.connected_participants:
-                                self._pause_clock()
+                # A failed send may be the only indication the host left.
+                # Keep socket_owner for cleanup, but transfer authority now.
+                self._ensure_host()
+                if self._store is not None and not self.connected_participants:
+                    self._pause_clock()
+                await self.commit()
+                # Each failure removes at least one socket from this bounded loop.
+                recipients = list(self.players.values())
 
-                sends.append(deliver())
-            if sends:
-                await asyncio.gather(*sends, return_exceptions=True)
+    async def _deliver(
+        self, player: Player, socket: WebSocket, notice: str | None, snapshot: str | None,
+    ) -> bool:
+        """Return True only for a socket detached by this send."""
+        try:
+            async with asyncio.timeout(settings.broadcast_timeout):
+                if notice:
+                    await socket.send_text(json.dumps({"t": "notice", "message": notice}, ensure_ascii=False))
+                if snapshot:
+                    await socket.send_text(snapshot)
+            return False
+        except Exception:
+            if player.ws is not socket:
+                return False
+            player.connected = False
+            player.ws = None
+            player.voice = False
+            if self.phase == "lobby":
+                player.lobby_release_at = time.monotonic() + 30
+            try:
+                # Wake the receive loop even for transports that fail only on writes.
+                async with asyncio.timeout(0.1):
+                    await socket.close(code=1013, reason="delivery_failed")
+            except Exception:
+                pass
+            return True
 
 
 class RoomManager:

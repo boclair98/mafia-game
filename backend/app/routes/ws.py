@@ -53,6 +53,12 @@ def _admission(
     existing = next((p for p in arena.players.values() if p.key == player_key), None)
     if existing is not None and existing.coders_id is not None and existing.coders_id != coders_id:
         return 4009, "seat_unauthorized"
+    # Login can bind a guest seat. The key proves control of that seat,
+    # but it must not bypass the one-seat-per-account rule.
+    if coders_id is not None and any(
+        p is not existing and p.coders_id == coders_id for p in arena.players.values()
+    ):
+        return 4012, "duplicate_nick"
     if existing is not None:
         return None
     if not arena.players and arena._pending_score_results:
@@ -73,9 +79,7 @@ def _admission(
     if arena.phase != "lobby":
         if sum(p.role == "spectator" for p in arena.players.values()) >= settings.max_spectators_per_room:
             return 4004, "room_full"
-    if any(p.nick.casefold() == nick.casefold() or (
-        coders_id is not None and p.coders_id == coders_id
-    ) for p in arena.players.values()):
+    if any(p.nick.casefold() == nick.casefold() for p in arena.players.values()):
         return 4012, "duplicate_nick"
     return None
 
@@ -391,7 +395,12 @@ async def game_socket(
                     await ws.send_text(json.dumps({"t": "error", "message": error}, ensure_ascii=False))
                 if notice:
                     await ws.send_text(json.dumps({"t": "notice", "message": notice}, ensure_ascii=False))
-                await arena._broadcast_committed()
+                # A burst of decisions would otherwise push N full snapshots to
+                # each of N peers. Confirm each actor immediately after commit.
+                # Share progress at the next room update (one-second ticker),
+                # or immediately when everyone has submitted.
+                personal = decision and not error and not arena._decisions_complete()
+                await arena._broadcast_committed(only=player if personal else None)
     except WebSocketDisconnect as disconnect:
         deliberate_leave = disconnect.code == 3000
     except (TimeoutError, asyncio.CancelledError):

@@ -10,6 +10,7 @@ const [mode, label = "local"] = process.argv.slice(2);
 assert(["first", "solo", "4", "12"].includes(mode) && /^[a-zA-Z0-9-]+$/.test(label));
 const count = Number(mode) || 1;
 const recovery = count === 4 && process.argv.includes("--recovery");
+const burst = count === 12 && process.argv.includes("--burst");
 const capacity = mode === "first" ? 4 : mode === "solo" ? 8 : count;
 const base = "http://127.0.0.1:3123";
 const dir = path.join(tmpdir(), "midnight-play", label, mode);
@@ -17,6 +18,7 @@ await mkdir(dir, { recursive: true });
 const browser = await chromium.launch({ args: ["--use-fake-device-for-media-stream", "--mute-audio"] });
 const seats = [];
 const report = { mode, browser: browser.version(), fcp: [], join: [], chat: [], vote: [], phases: [], errors: [] };
+if (burst) report.bursts = [];
 const clock = () => performance.now();
 const elapsed = (start) => Math.round((clock() - start) * 10) / 10;
 const until = async (ready, what, timeout = 20000) => {
@@ -33,6 +35,17 @@ async function join(index, room) {
     deviceScaleFactor: count === 12 && index > 0 ? 0.5 : 1,
   });
   const page = await context.newPage();
+  if (burst) await page.addInitScript(() => {
+    // Observe the real game's sends. Never inject protocol commands.
+    const send = WebSocket.prototype.send;
+    WebSocket.prototype.send = function (data) {
+      const message = JSON.parse(data);
+      if (message.t === "vote" || message.t === "judge") {
+        window.lastDecision = { t: message.t, phase: message.phase_id, at: performance.timeOrigin + performance.now() };
+      }
+      return send.call(this, data);
+    };
+  });
   if (recovery) await page.addInitScript(() => {
     window.mediaAttempts = 0;
     navigator.mediaDevices.getUserMedia = async () => {
@@ -62,6 +75,7 @@ async function join(index, room) {
     });
     socket.on("framereceived", ({ payload }) => {
       const game = JSON.parse(String(payload));
+      if (burst && game.t === "error") report.errors.push([index + 1, game.code || "rejected"]);
       if (game.t !== "state") return;
       if (seat.start) {
         report.join.push(elapsed(seat.start));
@@ -166,6 +180,52 @@ async function choose(seat, target, field) {
   await until(() => seat.state.me[field] === target.id, "confirmed selection " + field, 30000);
 }
 
+async function simultaneous(group, preferred) {
+  const { phase, phase_id, round } = group[0].state;
+  const voting = phase === "vote";
+  const record = { phase, round, eligible: group.length };
+  report.bursts.push(record);
+  if (round === 1) assert.equal(group.length, voting ? 12 : 11);
+  const buttons = await Promise.all(group.map(async seat => {
+    const bar = seat.page.locator(".action-bar");
+    const button = voting ? bar.locator(".seal-button") : bar.getByRole("button", { name: "처형" });
+    if (voting) {
+      const candidates = seat.state.players.filter(p => p.alive && p.id !== seat.state.me.id);
+      const target = candidates.find(p => p.id === preferred) ?? candidates[0];
+      seat.expectedVote = target.id;
+      await seat.page.locator(".player-card").filter({ hasText: target.n }).click();
+    }
+    await button.click({ trial: true });
+    return button;
+  }));
+  // All pages arm the UI button for a shared wall-clock instant. Playwright
+  // event delivery on the Node process is a different, potentially busy clock.
+  const scheduled = Date.now() + 3000;
+  const dispatch = await Promise.all(buttons.map(button => button.evaluate(async (element, when) => {
+    const now = () => performance.timeOrigin + performance.now();
+    const lead = when - now();
+    await new Promise(resolve => setTimeout(resolve, Math.max(lead, 0)));
+    if (!element.isConnected || element.disabled) throw new Error("Action no longer available");
+    element.click();
+    return { ...window.lastDecision, lead };
+  }, scheduled)));
+  const sent = dispatch.filter(d => d.phase === phase_id && d.t === (voting ? "vote" : "judge"));
+  record.sent = sent.length;
+  record.armedMs = Math.round(Math.min(...dispatch.map(d => d.lead)));
+  record.offsetsMs = sent.map(d => Math.round((d.at - scheduled) * 10) / 10);
+  record.sendSpanMs = Math.round((Math.max(...sent.map(d => d.at)) - Math.min(...sent.map(d => d.at))) * 10) / 10;
+  const confirmed = () => group.filter(s => s.state.phase_id === phase_id &&
+    (voting ? s.state.me.vote_target === s.expectedVote : s.state.me.judgement === true)).length;
+  try {
+    assert.equal(record.sent, group.length);
+    assert(record.armedMs > 0, "Some contexts missed the scheduling barrier");
+    await until(() => confirmed() === group.length, phase + " acknowledgements", 32000);
+  } finally {
+    record.confirmed = confirmed();
+    console.log("simultaneous", JSON.stringify(record));
+  }
+}
+
 async function play() {
   const host = await join(0);
   if (count > 1) {
@@ -238,7 +298,7 @@ async function play() {
       assert.deepEqual(report.errors, []);
       return;
     }
-    if (phase === "night") {
+    if (phase === "night" && !burst) {
       await Promise.all(live.map(async s => {
         const { me, players } = s.state;
         if (!["doctor", "mafia", "detective", "bodyguard"].includes(me.role)) return;
@@ -253,7 +313,9 @@ async function play() {
       await chat(live[0], message);
       await until(() => live.every(s => s.state.chat.some(m => m.text === message)), "broadcast to survivors");
     }
-    if (phase === "vote") {
+    if (phase === "vote" && burst) {
+      await simultaneous(live, mafia?.state.me.id);
+    } else if (phase === "vote") {
       await Promise.all(live.map(async s => {
         const { me, players } = s.state;
         // Coordinate human test seats to exercise the trial, not AI reasoning.
@@ -264,10 +326,27 @@ async function play() {
       if (recovery && round === 1) await reloadVote(live[1]);
     }
     if (phase === "defense") {
+      if (burst) {
+        for (const s of seats) {
+          const ballot = new Map(s.state.ballot_feed.map(b => [b.voter_id, b.target_id]));
+          assert.equal(s.state.ballot_feed.length, live.length);
+          assert.equal(ballot.size, live.length);
+          assert(live.every(p => ballot.get(p.state.me.id) === p.expectedVote));
+          assert.equal(s.state.accused_id, mafia?.state.me.id);
+        }
+        report.bursts.at(-1).publicVotes = live.length;
+      }
       const accused = live.find(s => s.state.me.id === accused_id);
       if (accused) await chat(accused, "투표 전에 제 동선을 확인해 주세요 " + round);
     }
-    if (phase === "verdict") {
+    if (phase === "verdict" && burst) {
+      const jurors = live.filter(s => s.state.me.id !== accused_id);
+      await simultaneous(jurors);
+      await until(() => seats.every(s =>
+        s.state.judgement_counts.execute === jurors.length && s.state.judgement_counts.spare === 0
+      ), "all clients agree on verdict");
+      report.bursts.at(-1).executionVotes = jurors.length;
+    } else if (phase === "verdict") {
       await Promise.all(live.filter(s => s.state.me.id !== accused_id).map(async s => {
         if (count === 12) await sleep(1500 * s.index);
         await s.page.locator(".action-bar button").filter({ hasText: "처형" }).first().click();
