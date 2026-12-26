@@ -5,7 +5,9 @@ import asyncio
 import json
 import secrets
 import time
+import unicodedata
 import urllib.parse
+from collections import deque
 from uuid import UUID
 
 from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
@@ -24,7 +26,6 @@ from app.game import (
     rooms,
     welcome_message,
 )
-from app.routes.leaderboard import persist_best_score
 
 router = APIRouter()
 
@@ -45,20 +46,37 @@ def _socket_identity(ws: WebSocket) -> tuple[UUID | None, str | None]:
     return coders_id, display or None
 
 
-def _admission(arena: Room, player_key: str, coders_id: UUID | None):
+def _admission(
+    arena: Room, player_key: str, coders_id: UUID | None,
+    nick: str, join_only: bool, create_only: bool,
+):
     existing = next((p for p in arena.players.values() if p.key == player_key), None)
     if existing is not None and existing.coders_id is not None and existing.coders_id != coders_id:
         return 4009, "seat_unauthorized"
-    if existing is None and rooms.online >= settings.max_connections:
+    if existing is not None:
+        return None
+    if not arena.players and arena._pending_score_results:
+        return (4007, "room_not_found") if join_only else (4015, "already_exists")
+    if create_only and arena.players:
+        return 4015, "already_exists"
+    if join_only and arena.phase != "lobby":
+        return 4013, "in_progress"
+    if rooms.online >= settings.max_connections:
         return 4006, "server_busy"
-    if existing is None and arena.phase == "lobby":
+    if arena.phase == "lobby":
         if sum(p.role != "spectator" for p in arena.players.values()) >= MAX_PLAYERS:
             return 4004, "room_full"
-        if arena.lobby_mode in {"solo", "first"} and arena.connected_players:
+        if arena.lobby_mode in {"solo", "first"} and any(
+            not p.is_bot and p.role != "spectator" for p in arena.players.values()
+        ):
             return 4005, "solo_room"
-    if existing is None and arena.phase != "lobby":
+    if arena.phase != "lobby":
         if sum(p.role == "spectator" for p in arena.players.values()) >= settings.max_spectators_per_room:
             return 4004, "room_full"
+    if any(p.nick.casefold() == nick.casefold() or (
+        coders_id is not None and p.coders_id == coders_id
+    ) for p in arena.players.values()):
+        return 4012, "duplicate_nick"
     return None
 
 
@@ -73,7 +91,7 @@ def _apply_game_command(arena: Room, player: Player, msg: dict) -> tuple[str | N
         case "fill_bots":
             try:
                 target = int(msg.get("target", 6))
-            except (TypeError, ValueError):
+            except (OverflowError, TypeError, ValueError):
                 target = 6
             error = arena.fill_bots(player.id, target)
         case "solo_start":
@@ -134,6 +152,8 @@ def _apply_game_command(arena: Room, player: Player, msg: dict) -> tuple[str | N
                 str(msg.get("text", "")),
             )
         case "contract_response":
+            if not isinstance(msg.get("accepted"), bool):
+                return "계약 수락 여부를 확인해 주세요.", None
             error = arena.respond_contract(
                 player.id,
                 str(msg.get("contract_id", "")),
@@ -197,29 +217,49 @@ async def game_socket(
     room: str = Query(default="lobby"),
     nick: str | None = Query(default=None),
     key: str | None = Query(default=None),
-    join_only: bool = Query(default=False),
+    join_only: bool = False,
+    create_only: bool = False,
+    strict: bool = False,
 ) -> None:
     if not rooms.persistence_ready:
         await _reject_socket(ws, 4008, "room_recovering")
         return
     coders_id, platform_name = _socket_identity(ws)
-    chosen_nick = clean_nick(platform_name or nick, platform_name or f"익명-{secrets.token_hex(2)}")
-    player_key, room_name = clean_player_key(key), clean_room_name(room)
+    room_name = room.strip().lower()
+    if not room_name or clean_room_name(room_name) != room_name or (join_only and create_only):
+        await _reject_socket(ws, 4010, "invalid_room")
+        return
+    chosen_nick = unicodedata.normalize("NFC", (platform_name or nick or "").strip())
+    if platform_name:
+        chosen_nick = clean_nick(chosen_nick, f"회원-{secrets.token_hex(3)}")
+    elif nick is None and not strict:
+        chosen_nick = f"익명-{secrets.token_hex(2)}"
+    elif not chosen_nick or clean_nick(chosen_nick, "") != chosen_nick:
+        await _reject_socket(ws, 4011, "invalid_nick")
+        return
+    player_key = clean_player_key(key)
     try:
         arena = rooms.find(room_name) if join_only else rooms.get(room_name)
     except RoomCapacityError:
         await _reject_socket(ws, 4006, "server_busy")
         return
     if arena is None:
-        await _reject_socket(ws, 4007, "room_not_found")
+        await _reject_socket(ws, *rooms.missing_reason(room_name))
         return
-    rejection = _admission(arena, player_key, coders_id)
+    rejection = _admission(arena, player_key, coders_id, chosen_nick, join_only, create_only)
     if rejection:
+        rooms.sweep(room_name)
         await _reject_socket(ws, *rejection)
         return
-    await ws.accept()
+    try:
+        await ws.accept()
+    except BaseException:
+        rooms.sweep(room_name)
+        raise
     player = None
     voice_config_at = float("-inf")
+    decision_times: deque[float] = deque()
+    deliberate_leave = False
     try:
         if not rooms.persistence_ready:
             raise RoomRecoveringError("room_recovering")
@@ -229,13 +269,15 @@ async def game_socket(
             await ws.close(code=4006, reason="server_busy")
             return
         if arena is None:
-            await ws.close(code=4007, reason="room_not_found")
+            code, reason = rooms.missing_reason(room_name)
+            await ws.close(code=code, reason=reason)
             return
         async with arena.mutation_lock:
             if not rooms.persistence_ready or rooms.find(room_name) is not arena:
                 raise RoomRecoveringError("room_recovering")
-            rejection = _admission(arena, player_key, coders_id)
+            rejection = _admission(arena, player_key, coders_id, chosen_nick, join_only, create_only)
             if rejection:
+                rooms.sweep(room_name)
                 await ws.close(code=rejection[0], reason=rejection[1])
                 return
             previous_socket = next((p.ws for p in arena.players.values() if p.key == player_key), None)
@@ -248,7 +290,9 @@ async def game_socket(
                     pass
             await ws.send_text(welcome_message(arena, player, resumed))
             await arena._broadcast_committed()
-        while True:
+        # A failed broadcast or a newer tab can detach this socket during
+        # an awaited send. Never enter receive_text on a detached transport.
+        while player.ws is ws and player.connected:
             try:
                 raw_message = await ws.receive_text()
                 if player.ws is not ws or not player.connected:
@@ -263,6 +307,8 @@ async def game_socket(
             if not rooms.persistence_ready:
                 raise RoomRecoveringError("room_recovering")
             command, now = msg.get("t"), time.monotonic()
+            if not isinstance(command, str):
+                continue
             # Transient traffic never consumes the gameplay throttle or writes
             # checkpoints. ICE configuration has its own per-socket rate limit.
             if command == "ping":
@@ -275,6 +321,8 @@ async def game_socket(
                 continue
             if command == "voice_signal":
                 async with arena.mutation_lock:
+                    if player.ws is not ws or not player.connected:
+                        break
                     if not rooms.persistence_ready or rooms.find(room_name) is not arena:
                         raise RoomRecoveringError("room_recovering")
                     error = await asyncio.wait_for(
@@ -284,30 +332,69 @@ async def game_socket(
                     if error:
                         await ws.send_text(json.dumps({"t": "error", "message": error}, ensure_ascii=False))
                 continue
-            if now - player.last_command_at < 0.12:
-                continue
+
             async with arena.mutation_lock:
                 if not rooms.persistence_ready or rooms.find(room_name) is not arena:
                     raise RoomRecoveringError("room_recovering")
                 if player.ws is not ws or not player.connected:
                     break
-                player.last_command_at = now
-                if command in {"action", "vote", "judge", "challenge", "challenge_reply"} and msg.get("phase_id") != arena.phase_id:
+                timed = command not in {"report", "voice_presence"}
+                requires_phase = (
+                    strict or "phase_id" in msg
+                    or command in {"action", "vote", "judge", "challenge", "challenge_reply"}
+                )
+                if timed and (
+                    (requires_phase and msg.get("phase_id") != arena.phase_id)
+                    or arena._decision_expired()
+                ):
                     await ws.send_text(json.dumps({
                         "t": "error", "code": "stale_phase",
                         "message": "진행 단계가 바뀌었습니다. 최신 화면에서 다시 선택하세요. 계속되면 새로고침해 주세요.",
                     }, ensure_ascii=False))
                     await ws.send_text(json.dumps(arena._state_for(player), ensure_ascii=False, separators=(",", ":")))
                     continue
-                arena.touch()
+                # Don't silently drop a vote or a last-second change behind
+                # an unrelated action. One value per actor is stored.
+                decision = command in {"action", "vote", "judge"}
+                while decision_times and now - decision_times[0] >= 1:
+                    decision_times.popleft()
+                if (decision and len(decision_times) >= 12) or (
+                    not decision and now - player.last_command_at < 0.12
+                ):
+                    await ws.send_text(json.dumps({
+                        "t": "error", "code": "rate_limit",
+                        "message": "요청이 너무 빠릅니다. 잠시 후 다시 시도해 주세요.",
+                    }, ensure_ascii=False))
+                    continue
+                if decision:
+                    decision_times.append(now)
+                    selection = {
+                        "action": arena.actions, "vote": arena.votes, "judge": arena.judgements,
+                    }[command]
+                    choice = msg.get("execute" if command == "judge" else "target")
+                    if (
+                        arena.phase == {"action": "night", "vote": "vote", "judge": "verdict"}[command]
+                        and player.id in selection
+                        and type(choice) is type(selection[player.id])
+                        and selection[player.id] == choice
+                    ):
+                        # A retry gets its confirmed state without a DB write.
+                        await ws.send_text(json.dumps(arena._state_for(player), ensure_ascii=False))
+                        continue
+                else:
+                    player.last_command_at = now
                 error, notice = _apply_game_command(arena, player, msg)
-                await arena.commit()
+                if not error:
+                    arena.touch()
+                    await arena.commit()
                 if error:
                     await ws.send_text(json.dumps({"t": "error", "message": error}, ensure_ascii=False))
                 if notice:
                     await ws.send_text(json.dumps({"t": "notice", "message": notice}, ensure_ascii=False))
                 await arena._broadcast_committed()
-    except (TimeoutError, WebSocketDisconnect, asyncio.CancelledError):
+    except WebSocketDisconnect as disconnect:
+        deliberate_leave = disconnect.code == 3000
+    except (TimeoutError, asyncio.CancelledError):
         pass
     except RoomRecoveringError:
         try:
@@ -320,12 +407,10 @@ async def game_socket(
                 async with arena.mutation_lock:
                     if not rooms.persistence_ready or rooms.find(room_name) is not arena:
                         raise RoomRecoveringError("room_recovering")
-                    released = arena.leave(player.id, ws)
+                    released = arena.leave(player.id, ws, hold_seat=strict and not deliberate_leave)
                     if released:
                         await arena.commit()
                         await arena._broadcast_committed()
                 rooms.sweep(arena.name)
-                if released and coders_id is not None and player.score > 0:
-                    await persist_best_score(coders_id, platform_name, player.score)
             except (RoomRecoveringError, asyncio.CancelledError):
                 pass

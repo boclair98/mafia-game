@@ -16,10 +16,10 @@ const STEP_NAMES: Record<GameState["phase"], string> = {
 function getGuidance(game: GameState, role: RoleGuide) {
 
   if (game.phase === "gameover") {
-    return { title: "사건을 함께 되짚어 보세요", copy: "사건 파일에서 각 역할과 밤의 기록, 투표 결과를 확인할 수 있어요. 친구와 서로의 추리를 비교해 보세요." };
+    return { title: "사건을 되짚어 보세요", copy: "사건 복기에서 공개 단서와 AI의 진술, 표결을 비교하세요. 다시 하기를 누르면 새 역할로 시작해요." };
   }
   if (game.phase === "lobby") {
-    return { title: "모두 준비되면 방장이 시작해요", copy: "첫 사건은 AI 참가자 3명과 함께 진행됩니다. 초대 링크를 공유하거나, 준비가 되면 방장이 사건을 열 수 있어요." };
+    return { title: "첫 사건을 준비하고 있어요", copy: "AI 3명과 함께 시작합니다. 자동으로 넘어가지 않으면 첫 사건 시작을 눌러 주세요." };
   }
   if (game.phase === "reveal") {
     return { title: `당신은 ${role.name}입니다`, copy: `${role.goal} ${role.power} 역할과 개인 정보는 다른 참가자에게 공개되지 않아요.` };
@@ -53,7 +53,7 @@ function getGuidance(game: GameState, role: RoleGuide) {
   if (game.phase === "verdict") {
     return game.accused_id === game.me.id
       ? { title: "도시가 최종 판결을 내리고 있어요", copy: "피고는 자신의 판결에 참여하지 않습니다. 다른 생존자들의 결정을 기다려 주세요." }
-      : { title: "기록을 근거로 최종 판결을 선택하세요", copy: "처형과 석방 중 하나를 선택합니다. 정답이 자동으로 표시되는 퍼즐이 아니라, 여러분의 추리로 결정하는 단계예요." };
+      : { title: "피고를 처형할지 석방할지 결정하세요", copy: "처형 표가 더 많을 때만 처형합니다. 동률이면 석방하고, 마감까지 제출하지 않은 표는 세지 않아요." };
   }
   if (game.phase === "result") {
     return { title: "판결 결과를 확인하세요", copy: "결과가 공개되어도 사건이 끝날 때까지 역할은 비밀로 남아요. 다음 밤이 시작되면 새 단서와 진술을 다시 비교하세요." };
@@ -78,7 +78,7 @@ export default function FirstCaseCoach({ game, role }: { game: GameState; role: 
       {expanded && <div className="first-case-coach-copy" role="status" aria-live="polite" aria-atomic="true">
         <h2>{guidance.title}</h2>
         <p>{guidance.copy}</p>
-        <small><Clock3 size={13} />남은 시간은 상단 타이머에서 확인해요. 안내를 읽는 동안에도 경기는 계속 진행됩니다.</small>
+        {game.deadline > 0 && <small><Clock3 size={13} />안내를 읽는 동안에도 경기는 계속 진행됩니다.</small>}
       </div>}
     </section>
   );

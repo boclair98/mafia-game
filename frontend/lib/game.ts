@@ -17,7 +17,7 @@ export type PlayerState = {
   voice: boolean;
 };
 
-export type ChatMessage = { id: string; from: string; from_id?: string; text: string; at: number };
+export type ChatMessage = { id: string; from: string; from_id?: string; text: string; at: number; visibility?: "mafia" | "all" };
 export type CaseProfile = { id: string; code: string; title: string; location: string; victim: string; briefing: string };
 export type ReactionState = { id: string; from: string; emoji: string; at: number };
 export type ReadStance = "trust" | "hold" | "suspect";

@@ -1,4 +1,4 @@
-"""Leaderboard: the persist path (WS disconnect calls this) + the public GET."""
+"""Leaderboard: the persist path (case settlement calls this) + the public GET."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ async def test_leaderboard_empty(client: AsyncClient):
 async def test_persist_keeps_the_best_score(client: AsyncClient):
     cid = uuid4()
     await persist_best_score(cid, "alice", 7)
+    first = (await client.get("/api/leaderboard")).json()[0]["updated_at"]
     await persist_best_score(cid, "alice", 3)  # a worse later session
 
     r = await client.get("/api/leaderboard")
@@ -24,6 +25,7 @@ async def test_persist_keeps_the_best_score(client: AsyncClient):
     rows = r.json()
     assert len(rows) == 1
     assert rows[0]["name"] == "alice"
+    assert rows[0]["updated_at"] == first
     assert rows[0]["best_score"] == 7  # GREATEST() kept the 7
 
 

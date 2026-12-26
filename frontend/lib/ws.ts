@@ -14,7 +14,7 @@ const BACKOFF_CAP_MS = 8_000;
 const CONNECT_TIMEOUT_MS = 45_000;
 
 export function gameSocketUrl(room: string, nick: string, key: string, joinOnly = false): string {
-  const query = `room=${encodeURIComponent(room)}&nick=${encodeURIComponent(nick)}&key=${encodeURIComponent(key)}${joinOnly ? "&join_only=true" : ""}`;
+  const query = new URLSearchParams({ room, nick, key, strict: "true", [joinOnly ? "join_only" : "create_only"]: "true" });
   // `next dev` can't proxy WebSockets (PLATFORM.md), so in local dev we
   // hit the backend's published port directly. In production nginx
   // proxies /api/ws on this same origin with Upgrade headers.
@@ -28,10 +28,17 @@ export function gameSocketUrl(room: string, nick: string, key: string, joinOnly 
   return `${proto}://${location.host}/api/ws?${query}`;
 }
 
+const fatalCodes = {
+  4001: "session_replaced", 4003: "removed_by_host", 4004: "room_full",
+  4005: "solo_room", 4006: "server_busy", 4007: "room_not_found", 4009: "seat_unauthorized",
+  4010: "invalid_room", 4011: "invalid_nick", 4012: "duplicate_nick",
+  4013: "in_progress", 4014: "expired", 4015: "already_exists",
+} as const;
+
 type Handlers = {
   onMessage: (msg: unknown) => void;
   onStatus: (status: ConnStatus) => void;
-  onFatal?: (reason: "room_full" | "solo_room" | "removed_by_host" | "server_busy" | "room_not_found" | "session_replaced" | "seat_unauthorized") => void;
+  onFatal?: (reason: typeof fatalCodes[keyof typeof fatalCodes]) => void;
 };
 
 export class GameSocket {
@@ -45,7 +52,7 @@ export class GameSocket {
   private connectTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
-    private readonly url: string,
+    private url: string,
     private readonly handlers: Handlers
   ) {
     if (typeof window !== "undefined") {
@@ -66,7 +73,7 @@ export class GameSocket {
 
   retry(): void { if (!this.closed) this.restart(); }
 
-  close(): void {
+  close(leaveSeat = false): void {
     this.closed = true;
     this.clearTimers();
     if (typeof window !== "undefined") {
@@ -76,7 +83,8 @@ export class GameSocket {
     if (typeof document !== "undefined") document.removeEventListener("visibilitychange", this.wake);
     const old = this.ws;
     this.ws = null;
-    old?.close();
+    if (leaveSeat && old?.readyState === WebSocket.OPEN) old.close(3000, "leave");
+    else old?.close();
   }
 
   private networkOnline(): boolean { return typeof navigator === "undefined" || navigator.onLine !== false; }
@@ -142,6 +150,13 @@ export class GameSocket {
       let message: unknown;
       try { message = JSON.parse(ev.data); } catch { return; }
       this.lastReceivedAt = Date.now();
+      if (message && typeof message === "object" && "t" in message && message.t === "welcome") {
+        // Never recreate an expired room while trying to recover a seat.
+        const resume = new URL(this.url);
+        resume.searchParams.delete("create_only");
+        resume.searchParams.set("join_only", "true");
+        this.url = resume.href;
+      }
       if (message && typeof message === "object" && "t" in message && message.t === "state") {
         if (this.connectTimer) clearTimeout(this.connectTimer);
         this.connectTimer = null;
@@ -157,24 +172,11 @@ export class GameSocket {
       if (this.closed || this.ws !== ws) return;
       this.ws = null;
       this.clearTimers();
-      if ([4001, 4003, 4004, 4005, 4006, 4007, 4009].includes(event.code)) {
+      const fatal = fatalCodes[event.code as keyof typeof fatalCodes];
+      if (fatal) {
         this.close();
         this.handlers.onStatus("failed");
-        this.handlers.onFatal?.(
-          event.code === 4009
-            ? "seat_unauthorized"
-            : event.code === 4001
-            ? "session_replaced"
-            : event.code === 4007
-              ? "room_not_found"
-              : event.code === 4004
-            ? "room_full"
-            : event.code === 4005
-              ? "solo_room"
-              : event.code === 4006
-                ? "server_busy"
-                : "removed_by_host"
-        );
+        this.handlers.onFatal?.(fatal);
         return;
       }
       this.handlers.onStatus("reconnecting");

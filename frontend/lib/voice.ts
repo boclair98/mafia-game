@@ -8,6 +8,7 @@ export type VoiceConnection = {
   connectedPeers: number;
   expectedPeers: number;
   receivingPeers: number;
+  audiblePeers?: string[];
   playbackBlocked: boolean;
   relayConfigured: boolean;
 };
@@ -26,6 +27,7 @@ type PeerSession = {
   graceTimer: ReturnType<typeof setTimeout> | null;
   lastBytes: number;
   receiving: boolean;
+  audible?: boolean;
 };
 const DEFAULT_ICE: RTCIceServer[] = [
   { urls: "stun:stun.l.google.com:19302" },
@@ -56,6 +58,7 @@ export class VoiceRoom {
     private readonly onError: (message: string) => void,
     private readonly onConnection: (summary: VoiceConnection) => void = () => {},
     private readonly requestConfiguration: () => void = () => {},
+    private readonly onDeviceLost: () => void = () => {},
   ) {}
 
   async start() {
@@ -68,9 +71,16 @@ export class VoiceRoom {
     });
     if (this.stopped) { stream.getTracks().forEach((track) => track.stop()); return; }
     this.stream = stream;
+    for (const track of stream.getAudioTracks()) {
+      track.onended = () => {
+        if (this.stopped || this.stream !== stream) return;
+        this.stop();
+        this.onDeviceLost();
+      };
+    }
     this.setMicEnabled(false);
     this.requestConfiguration();
-    this.statsTimer = setInterval(() => { void this.sampleIncoming(); }, 3_000);
+    this.statsTimer = setInterval(() => { void this.sampleIncoming(); }, 1_000);
     this.emitConnection();
   }
 
@@ -329,7 +339,13 @@ export class VoiceRoom {
         const stats = await session.peer.getStats();
         if (!this.isCurrent(id, session)) continue;
         let bytes = 0;
-        stats.forEach((entry) => { if (entry.type === "inbound-rtp" && (entry.kind === "audio" || entry.mediaType === "audio")) bytes += entry.bytesReceived ?? 0; });
+        let audible = false;
+        stats.forEach((entry) => {
+          if (entry.type !== "inbound-rtp" || (entry.kind !== "audio" && entry.mediaType !== "audio")) return;
+          bytes += entry.bytesReceived ?? 0;
+          if (entry.audioLevel > 0.02) audible = true;
+        });
+        session.audible = audible && bytes > session.lastBytes;
         session.receiving = bytes > session.lastBytes;
         session.lastBytes = bytes;
       } catch { /* Diagnostic sampling must not interrupt the media path. */ }
@@ -344,6 +360,7 @@ export class VoiceRoom {
       state: !this.scope || !this.stream || this.stopped ? "idle" : this.allowedPeers.size === 0 ? "waiting" : sessions.some((session) => session.exhausted) ? "failed" : sessions.some((session) => session.retries > 0 || session.retryTimer) ? "recovering" : connectedPeers === this.allowedPeers.size ? "connected" : "connecting",
       connectedPeers, expectedPeers: this.allowedPeers.size,
       receivingPeers: sessions.filter((session) => session.receiving).length,
+      audiblePeers: [...this.peers].filter(([, session]) => session.audible && session.peer.connectionState === "connected").map(([id]) => id),
       playbackBlocked: this.blockedAudio.size > 0, relayConfigured: this.relayConfigured,
     };
     const serialized = JSON.stringify(summary);

@@ -11,7 +11,7 @@ from datetime import timedelta
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import and_, delete, func, or_, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.core.database import AsyncSessionLocal
@@ -33,6 +33,7 @@ class RoomStore:
         self.epoch: int | None = None
         self._safe_until = 0.0
         self.expiries: dict[str, float] = {}
+        self.expired_on_load: list[str] = []
 
     @property
     def locally_valid(self) -> bool:
@@ -100,7 +101,10 @@ class RoomStore:
         async with self.session_factory() as session, session.begin():
             await self._fence(session, self.epoch)
             # Expiry is a documented retention limit, not crash recovery loss.
-            await session.execute(delete(RoomCheckpoint).where(RoomCheckpoint.expires_at <= func.clock_timestamp()))
+            self.expired_on_load = list((await session.scalars(
+                delete(RoomCheckpoint).where(RoomCheckpoint.expires_at <= func.clock_timestamp())
+                .returning(RoomCheckpoint.name)
+            )).all())[-limit:]
             rows = (await session.execute(
                 select(RoomCheckpoint.payload, RoomCheckpoint.revision, RoomCheckpoint.expires_at)
                 .order_by(RoomCheckpoint.name).limit(limit + 1)
@@ -114,28 +118,43 @@ class RoomStore:
         epoch = self.epoch
         async with self.session_factory() as session, session.begin():
             await self._fence(session, epoch)
-            statement = pg_insert(RoomCheckpoint).values(
-                name=payload["room"]["name"], revision=expected_revision + 1,
-                lease_epoch=epoch, payload=payload, saved_at=func.clock_timestamp(),
-                expires_at=func.clock_timestamp() + timedelta(seconds=self.ttl_seconds),
-            )
-            statement = statement.on_conflict_do_update(
-                index_elements=[RoomCheckpoint.name],
-                set_={
-                    "revision": RoomCheckpoint.revision + 1, "lease_epoch": epoch,
-                    "payload": payload, "saved_at": func.clock_timestamp(),
-                    "expires_at": func.clock_timestamp() + timedelta(seconds=self.ttl_seconds),
-                },
-                where=or_(
-                    (RoomCheckpoint.revision == expected_revision) & (RoomCheckpoint.expires_at > func.clock_timestamp()),
-                    and_(expected_revision == 0, RoomCheckpoint.expires_at <= func.clock_timestamp()),
-                ),
-            ).returning(RoomCheckpoint.revision)
+            now = func.clock_timestamp()
+            values = {
+                "lease_epoch": epoch, "payload": payload,
+                "saved_at": now, "expires_at": now + timedelta(seconds=self.ttl_seconds),
+            }
+            name = payload["room"]["name"]
+            if expected_revision:
+                # A stale writer cannot resurrect a row removed by retention.
+                statement = update(RoomCheckpoint).where(
+                    RoomCheckpoint.name == name,
+                    RoomCheckpoint.revision == expected_revision,
+                    RoomCheckpoint.expires_at > now,
+                ).values(**values, revision=RoomCheckpoint.revision + 1)
+            else:
+                statement = pg_insert(RoomCheckpoint).values(
+                    name=name, revision=1, **values,
+                ).on_conflict_do_update(
+                    index_elements=[RoomCheckpoint.name],
+                    set_={**values, "revision": RoomCheckpoint.revision + 1},
+                    where=RoomCheckpoint.expires_at <= now,
+                )
+            statement = statement.returning(RoomCheckpoint.revision)
             revision = (await session.execute(statement)).scalar_one_or_none()
             if revision is None:
                 raise RoomRecoveringError("checkpoint_conflict")
         self.expiries[payload["room"]["name"]] = time.time() + self.ttl_seconds
         return revision
+
+    async def prune_expired(self) -> list[str]:
+        """Reap idle restored rooms even when no client ever returns."""
+        async with self.session_factory() as session, session.begin():
+            await self._fence(session, self.epoch)
+            names = list((await session.scalars(
+                delete(RoomCheckpoint).where(RoomCheckpoint.expires_at <= func.clock_timestamp())
+                .returning(RoomCheckpoint.name)
+            )).all())
+        return names
 
     async def remove(self, name: str, expected_revision: int) -> None:
         async with self.session_factory() as session, session.begin():

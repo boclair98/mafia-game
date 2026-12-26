@@ -27,7 +27,7 @@ function browser() {
     async addIceCandidate(candidate) { this.ice.push(candidate); }
     setConfiguration(configuration) { this.configuration = configuration; }
     restartIce() { this.restarts += 1; }
-    async getStats() { return new Map([["audio", { type: "inbound-rtp", kind: "audio", bytesReceived: incomingBytes }]]); }
+    async getStats() { return new Map([["audio", { type: "inbound-rtp", kind: "audio", bytesReceived: incomingBytes, audioLevel: 0.08 }]]); }
     getReceivers() { return []; }
     close() { this.closed = true; this.connectionState = "closed"; }
   }
@@ -40,6 +40,19 @@ function browser() {
   } };
   return { peers, audio, track, deferOffer: (promise) => { offerGate = promise; }, denyPlayback: (value) => { playbackDenied = value; }, receive: (bytes) => { incomingBytes = bytes; } };
 }
+
+test("losing the authorized mic stops the room and notifies only once", async () => {
+  const env = browser();
+  let lost = 0;
+  const room = new VoiceRoom("a", () => {}, () => {}, () => {}, () => {}, () => { lost++; });
+  await room.start();
+  room.configureScope("table", []);
+  room.setMicEnabled(true);
+  env.track.onended();
+  env.track.onended();
+  assert.equal(env.track.stopped, true);
+  assert.equal(lost, 1);
+});
 
 test("scope change revokes peers, audio and microphone; stale and unauthorized signals stay closed", async () => {
   const env = browser();
@@ -202,9 +215,11 @@ test("autoplay recovery is explicit and received audio statistics are separate f
   assert.equal(states.at(-1).connectedPeers, 1);
   assert.equal(states.at(-1).receivingPeers, 0);
   env.receive(128);
-  t.mock.timers.tick(3000); await flush();
+  t.mock.timers.tick(1000); await flush();
   assert.equal(states.at(-1).receivingPeers, 1);
-  t.mock.timers.tick(3000); await flush();
+  assert.equal(states.at(-1).audiblePeers.length, 1);
+  t.mock.timers.tick(1000); await flush();
+  assert.deepEqual(states.at(-1).audiblePeers, []);
   assert.equal(states.at(-1).receivingPeers, 0, "a connected peer is not evidence of continuously received packets");
 });
 

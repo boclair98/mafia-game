@@ -1,0 +1,125 @@
+﻿/* The menu is the only play selector. Each route opens one form. */
+.midnight-home .midnight-hero { min-height:min(770px,calc(100svh - 80px)); padding-block:52px 96px }
+.midnight-home .midnight-eyebrow {font:600 14px/1.5 var(--sans);letter-spacing:.06em}
+.midnight-home .midnight-hero-copy {font:400 16px/1.7 var(--sans);color:#e0dbd2}
+.midnight-home .midnight-guide {margin-top:14px;font-size:15px}
+.case-paths {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;max-width:480px;margin-top:28px}
+.case-paths button {display:flex;align-items:center;gap:14px;padding:14px 18px;text-align:left;background:#141619ed;border:1px solid #756b5b;border-radius:5px;color:#f7f2e8;font:600 17px/1.5 var(--sans);transition:background-color .15s}
+.case-paths svg {flex:none;color:#ecc785;width:22px}
+.case-paths small {display:block;font:400 14px/1.55 var(--sans);color:#d1cbc0}
+.case-paths button:hover {background:#302c26;border-color:#ecc785}
+.case-paths button:first-child,.entry-panel .join-enter-button:not(:disabled),.tutorial-controls footer button:last-child {background:#922f3b;border:1px solid #c96471;color:white}
+.case-paths button:first-child :is(svg,small) {color:#fff3eb}
+.case-paths button:first-child:hover,.entry-panel .join-enter-button:not(:disabled):hover {background:#a73544}
+.midnight-home .midnight-live,.midnight-home .midnight-scroll,.midnight-home .midnight-role-list small,.midnight-home .role-private,.midnight-home .midnight-role-detail div span,.midnight-home .midnight-footer button {font-size:14px;color:#d1cbc0}
+.midnight-home .midnight-role-detail .midnight-primary {margin-top:20px;min-height:48px;font-size:16px}
+.midnight-home .midnight-flow p,.midnight-home .midnight-section-heading p {color:#d1cbc0;font-size:15px;line-height:1.7}
+.midnight-home .midnight-footer {padding-bottom:96px}
+.entry-layer {position:fixed;inset:0;z-index:200;display:flex;overflow:auto;overscroll-behavior:contain;padding:16px;background:#040507ce;backdrop-filter:blur(8px)}
+.entry-panel {box-sizing:border-box;flex:none;margin:auto;width:min(480px,100%);padding:14px 28px 20px;background:#111318;border:1px solid #635745;border-radius:12px;color:#f7f2e8;font:400 16px/1.55 var(--sans);word-break:keep-all;overflow-wrap:anywhere;box-shadow:0 24px 80px #030406aa}
+.entry-panel header,.entry-panel header span,.entry-panel .room-field,.entry-panel .terms-check,.entry-panel .entry-consent div,.entry-panel .join-enter-button {display:flex;align-items:center;gap:10px}
+.entry-panel header {color:#e1c799;font-size:14px}
+.entry-panel header button:last-child {margin-left:auto}
+.entry-panel button {min-height:44px;min-width:44px;display:inline-flex;justify-content:center;align-items:center;border:0;background:transparent;color:inherit;font:inherit}
+.entry-panel header button:last-child:hover,.entry-panel .room-field button:hover {background:#2c2c30}
+.entry-panel h2 {font:600 29px/1.45 var(--serif);margin:8px 0 4px}
+.entry-panel p {margin:0;color:#d1cbc0;font-size:15px}
+.entry-panel form {margin-top:22px}
+.entry-panel .entry-field {margin-bottom:16px}
+.entry-field label {display:flex;justify-content:space-between;align-items:center;font-weight:600;font-size:15px;margin-bottom:6px}
+.entry-field label span,.entry-panel small,.entry-panel summary {font:400 14px/1.55 var(--sans);color:#d1cbc0}
+.entry-panel small {display:block;margin-top:5px}
+.entry-panel .entry-field input {display:block;min-width:0;flex:1;width:100%;padding:11px 12px;font:400 16px/1.5 var(--sans);border-radius:5px;border:1px solid #807768;background:#0a0c10;color:white;scroll-margin-block:50px}
+.entry-panel input::placeholder {color:#aaa59f}
+.entry-panel .room-field button {position:static;transform:none;width:48px;height:48px;border:1px solid #807768;color:#ecc785;border-radius:5px}
+.entry-panel .entry-field input[aria-invalid=true] {border-color:#ffb5ac}
+.entry-panel small[role=alert] {color:#ffb5ac}
+.entry-panel summary {min-height:44px;padding-block:10px;cursor:pointer}
+.entry-panel details {margin:-8px 0 10px}
+.entry-consent {padding:14px 0;border-top:1px solid #423e37}
+.entry-panel .terms-check {cursor:pointer;min-height:44px;font-size:15px;padding:0;border:0;margin:0;color:inherit;background:none}
+.entry-panel .terms-check input {appearance:auto;accent-color:#9f3240;width:20px;height:20px;flex:none;margin:0}
+.entry-panel .entry-consent div {justify-content:space-between}
+.entry-panel .entry-consent button {text-decoration:underline;text-underline-offset:4px;font-size:14px;color:#e8cea5}
+.entry-panel .join-enter-button {width:100%;min-height:52px;border-radius:6px;font-size:16px;font-weight:650;justify-content:center}
+.entry-panel .join-enter-button:disabled {background:#36373d;color:#dcd9d3;opacity:1}
+.entry-panel #entry-reason {min-height:22px;text-align:center}
+body :is(button,a,input,textarea,summary,select):focus-visible {outline:3px solid #ecc785;outline-offset:3px}
+body [role=dialog] :is(button,a) {min-width:44px;min-height:44px}
+body :is(.safety-modal,.ranking-modal,.passport-modal) {font-family:var(--sans);word-break:keep-all;overflow-wrap:anywhere;line-height:1.55}
+body :is(.safety-modal,.ranking-modal,.passport-modal) :is(p,li,label,button,a,b,strong,h3) {font-size:15px;line-height:1.6}
+body :is(.safety-modal,.ranking-modal,.passport-modal) :is(small,em,span) {font-size:13px;line-height:1.55}
+body :is(.safety-modal,.ranking-modal,.passport-modal) :is(p,li,small,.ranking-empty,.passport-loading,.passport-empty) {color:#d1cbc0}
+body :is(.safety-modal,.ranking-modal,.passport-modal) header {padding-right:40px}
+body :is(.safety-modal,.ranking-modal,.passport-modal) :is(.ranking-empty,.passport-loading,.passport-empty) {font:400 15px/1.6 var(--sans)}
+body .tutorial-film {display:flex;flex-direction:column;justify-content:flex-end;overflow:auto}
+body .tutorial-film .tutorial-copy {position:relative;inset:auto;padding:60px 28px 12px;flex:none;width:100%;max-width:720px;margin-top:auto}
+body .tutorial-film .tutorial-copy p {font:400 16px/1.65 var(--sans);color:#f7f2e8}
+body .tutorial-film .tutorial-controls {position:relative;inset:auto;display:grid;grid-template-columns:44px minmax(0,1fr) 44px;gap:6px;align-items:center;margin:8px auto max(18px,env(safe-area-inset-bottom));width:min(420px,calc(100% - 12px));flex:none}
+body .tutorial-film .tutorial-controls>div {display:flex;justify-content:center;gap:0}
+body .tutorial-film .tutorial-controls>div button {width:44px;height:44px;min-width:0;padding:0;flex:0 1 44px;border:none;border-radius:0;background:none;display:grid;place-items:center}
+body .tutorial-film .tutorial-controls>div button:after {content:"";width:8px;height:8px;border-radius:50%;background:#aca798}
+body .tutorial-film .tutorial-controls>div button.active:after {width:22px;background:#ffe2a4;border-radius:6px}
+body .tutorial-controls footer {grid-column:1/-1;display:flex;justify-content:center;gap:12px}
+body .tutorial-controls footer button {width:auto;padding:8px 16px;border-radius:5px;font-size:16px}
+body:has(.game-shell,[role=dialog],.connection-screen) [data-midnight-support] {display:none!important}
+@media(max-width:760px){
+ .midnight-home .midnight-hero {padding:36px 18px 76px;min-height:600px}
+ .midnight-home .midnight-hero h1 {font-size:clamp(40px,11.6vw,58px);margin:18px 0}
+ .midnight-home .midnight-hero-copy {font-size:15px}
+ .case-paths {gap:8px;margin-top:22px}
+ .case-paths button {font-size:16px;padding:13px 10px;gap:7px}
+ .case-paths svg {width:18px}
+ .case-paths small {font-size:13px}
+ .entry-layer {padding:6px}
+ .entry-panel {padding:10px 18px 14px}
+ .entry-panel h2 {font-size:25px;margin-top:4px}
+ .entry-panel form {margin-top:18px}
+ .entry-panel .entry-consent div {gap:4px}
+ body .tutorial-film .tutorial-copy {padding-inline:22px}
+ body .tutorial-film .tutorial-copy h2 {font-size:27px;line-height:1.35}
+}
+@media(max-width:419px){.case-paths svg{display:none}.case-paths button{padding-inline:13px}}
+@media(prefers-reduced-motion:reduce){.landing-shell *,.tutorial-film *{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+
+body .tutorial-film .tutorial-copy {transform:none;animation:none}
+body .tutorial-film .tutorial-controls footer button:first-child {background:#141619;color:#f7f2e8;border:1px solid #807768}
+body .tutorial-film .tutorial-copy>span {color:#f6b5ae;font:600 14px/1.5 var(--sans)}
+body .tutorial-film .tutorial-controls>div button:before {content:none}
+body .tutorial-film .tutorial-controls>div button[aria-current=step]:after {background:#ffe2a4;width:22px}
+body [role=dialog] :is(.passport-header,.ranking-modal header)>div>span {display:none}
+body .passport-header h2 {margin-top:4px}
+body .safety-modal button.safety-close {color:#eee4ce}
+body .midnight-footer button {line-height:1.5}
+body :is(.passport-modal,.safety-modal,.ranking-modal) :is(a,button) {font-size:16px}
+body :is(.passport-modal,.safety-modal,.ranking-modal) :is(small,em) {font-size:14px}
+body:has(.loading-screen) [data-midnight-support] {display:none!important}
+@media(max-width:600px){
+  .midnight-home .midnight-role-layout {grid-template-columns:minmax(0,1fr)}
+  .midnight-home .midnight-role-list {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+  .midnight-home .midnight-role-list button {width:100%;min-width:0;display:flex;justify-content:center;padding:10px 2px}
+  .midnight-home .midnight-role-list button :is(svg,small,.avatar-photo){display:none}
+  .midnight-home .midnight-role-list button b {font-size:16px}
+  .midnight-home .midnight-role-list button.active b:before {content:'✓ '}
+  .midnight-home .midnight-footer {flex-wrap:wrap;gap:14px}
+}
+
+/* A single scroll area keeps the full list and sign-in reachable at 200% zoom. */
+body .ranking-modal {display:block;overflow:auto;max-width:100%;min-width:0}
+body .ranking-modal .ranking-list {min-height:0;overflow:visible}
+body .ranking-list > div {grid-template-columns:30px minmax(0,1fr) auto}
+body .ranking-list > div > b,
+body .passport-modal :is(.passport-stats span,.passport-case-copy span,.passport-badges .locked b,.passport-mission-check,.passport-rank-mark span) {color:#cac6bd}
+body .ranking-list :is(b,em),
+body .passport-stats b {font-variant-numeric:tabular-nums}
+body .ranking-list strong {text-wrap:balance}
+body .passport-modal :is(.passport-stats span,.passport-case-copy span,.passport-case-copy b) {white-space:normal;overflow-wrap:anywhere}
+body .passport-modal .passport-stats b {font-size:19px}
+body .passport-modal .passport-rank-mark b {font-size:26px}
+body .passport-modal .passport-rank-mark small {display:none}
+body .passport-modal .passport-rank-mark span {position:static}
+@media(max-width:540px) {
+  body .ranking-modal .ranking-list {padding:10px 14px}
+  body .ranking-list > div {gap:6px;padding-block:8px}
+  body .ranking-modal header > span {display:none}
+}

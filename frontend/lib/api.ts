@@ -6,8 +6,7 @@
  * KSvc, and in `next dev` a dev-only rewrite does (next.config.ts).
  * The realtime path doesn't live here — that's the WebSocket (lib/ws.ts).
  *
- * Every fetch is wrapped in `tracked()` so the global WarmingBar can
- * react when the backend is cold-starting (lib/warming).
+ * Activity is tracked in lib/warming. Views report their own request state.
  */
 
 import { tracked } from "./warming";
@@ -87,15 +86,15 @@ export type Passport = {
 
 export async function fetchLeaderboard(): Promise<LeaderboardEntry[]> {
   return tracked(async () => {
-    const r = await fetch(apiUrl("/api/leaderboard"), { credentials: "include" });
-    if (!r.ok) return [];
+    const r = await fetch(apiUrl("/api/leaderboard"), { credentials: "include", signal: AbortSignal.timeout(30000) });
+    if (!r.ok) throw new Error("leaderboard unavailable");
     return r.json();
   });
 }
 
 export async function fetchGameStatus(): Promise<GameStatus | null> {
   return tracked(async () => {
-    const r = await fetch(apiUrl("/api/status"), { credentials: "include" });
+    const r = await fetch(apiUrl("/api/status"), { credentials: "include", signal: AbortSignal.timeout(30000) });
     if (!r.ok) return null;
     return r.json();
   });
@@ -103,7 +102,7 @@ export async function fetchGameStatus(): Promise<GameStatus | null> {
 
 export async function fetchPassport(): Promise<Passport | null> {
   return tracked(async () => {
-    const r = await fetch(apiUrl("/api/passport"), { credentials: "include" });
+    const r = await fetch(apiUrl("/api/passport"), { credentials: "include", signal: AbortSignal.timeout(30000) });
     if (!r.ok) return null;
     return r.json();
   });

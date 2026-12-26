@@ -2,14 +2,18 @@
 
 import {
   Activity, Award, Ban, Bot, BookOpen, Check, ChevronLeft, ChevronRight, Clipboard, Crosshair, Download, Eye, FileText, Film, Flag, Gavel,
-  Headphones, HeartPulse, Link2, LockKeyhole, LogIn, MessageCircle, Mic, MicOff, Moon, PhoneOff, Radio, RotateCcw, Search, Send, Siren,
+  Headphones, HeartPulse, Link2, LockKeyhole, MessageCircle, Mic, MicOff, Moon, PhoneOff, Radio, RotateCcw, Search, Send, Siren,
   Settings, Share2, ShieldCheck, ShieldQuestion, Skull, Smartphone, Sparkles,
   TimerReset, Trophy, UserPlus, Users, Volume2, Vote, X,
 } from "lucide-react";
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "./game-refinement.css";
 import "./case-table.css";
+import "./match.css";
+import { decisionSummary, MatchReview, victoryReason } from "@/components/MatchReview";
 
+import EntryPanel, { normalizeRoom, validateEntry, type Route } from "@/components/EntryPanel";
+import "./entry.css";
 import MidnightLanding from "@/components/MidnightLanding";
 import CrossExaminationPanel, { type CommandFailure } from "@/components/CrossExaminationPanel";
 import FirstCaseCoach from "@/components/FirstCaseCoach";
@@ -22,7 +26,7 @@ import { VoiceRoom, type VoiceSignal, type VoiceConfiguration, type VoiceConnect
 import { type ConnStatus, GameSocket, gameSocketUrl } from "@/lib/ws";
 
 const ROLE_META: Record<Role, { name: string; icon: typeof Skull; copy: string; color: string; goal: string; power: string; cover: string }> = {
-  mafia: { name: "마피아", icon: Skull, copy: "밤마다 시민 한 명을 제거하세요. 동료와 비밀 대화를 나눌 수 있습니다.", color: "crimson", goal: "마피아 수가 시민 수와 같아질 때까지 생존", power: "야간 습격 · 비밀 채팅", cover: "낮에는 시민 역할의 행동을 구체적으로 설명하세요." },
+  mafia: { name: "마피아", icon: Skull, copy: "밤마다 한 명을 습격하세요. 동료와 비밀 대화를 나눌 수 있습니다.", color: "crimson", goal: "생존 마피아가 나머지 생존자 수 이상이면 승리", power: "야간 습격 · 비밀 채팅", cover: "낮에는 시민 역할의 행동을 구체적으로 설명하세요." },
   doctor: { name: "의사", icon: HeartPulse, copy: "매일 밤 한 명을 치료해 마피아의 습격에서 구하세요.", color: "emerald", goal: "핵심 시민을 살려 마피아 전원 검거", power: "매일 밤 1명 치료", cover: "정체 공개는 마피아의 표적이 될 수 있습니다." },
   detective: { name: "탐정", icon: Eye, copy: "매일 밤 한 명을 조사해 마피아인지 확인하세요.", color: "violet", goal: "조사 기록으로 마피아 전원 검거", power: "매일 밤 1명 신원 조사", cover: "확실한 증거가 생길 때까지 조사 결과를 아끼세요." },
   bodyguard: { name: "경호원", icon: ShieldCheck, copy: "한 명을 경호하세요. 습격받으면 당신이 대신 희생됩니다.", color: "sky", goal: "핵심 시민을 지키며 마피아 전원 검거", power: "야간 대리 희생 경호", cover: "누가 중요 인물인지 말하지 말고 조용히 보호하세요." },
@@ -38,7 +42,24 @@ type InstallPromptEvent = Event & {
 
 type LocalStats = { games: number; wins: number; streak: number };
 type LegalPage = "terms" | "privacy" | "community";
-type JoinMode = "party" | "solo" | "first";
+type JoinMode = Exclude<Route, "join">;
+const DRAFT_KEY = "black-midnight:entry-v2";
+const SEAT_KEY = "black-midnight:active-room";
+const admissionErrors = {
+  seat_unauthorized: "다른 계정의 좌석입니다. 플레이하던 계정으로 다시 로그인하세요.",
+  room_not_found: "이 코드를 사용하는 방이 없습니다. 초대 코드나 링크를 확인해 주세요.",
+  session_replaced: "다른 탭에서 이 사건을 열었습니다. 최신 탭에서 이어가거나 여기에서 다시 참가하세요.",
+  room_full: "정원이 찼습니다. 자리가 나면 다시 참가하거나 다른 코드를 입력하세요.",
+  solo_room: "혼자 수사 전용 방입니다. 친구 방의 초대 코드를 확인하세요.",
+  server_busy: "접속자가 많습니다. 잠시 후 다시 시도해 주세요.",
+  removed_by_host: "방장이 좌석을 정리했습니다. 새 초대 코드를 확인하세요.",
+  invalid_room: "방 코드가 올바르지 않습니다. 영문·숫자·붙임표 1~32자로 입력하세요.",
+  invalid_nick: "이름을 확인해 주세요. 한글·영문·숫자 등 16자까지 사용할 수 있어요.",
+  duplicate_nick: "이미 사용 중인 이름입니다. 다른 이름으로 참가하세요. 로그인 중이라면 기존 탭을 확인하세요.",
+  in_progress: "경기가 이미 시작됐습니다. 다음 대기실에서 다시 참가하세요.",
+  expired: "이 방은 만료되어 복구할 수 없습니다. 닫고 홈으로 돌아가거나 새 코드를 입력하세요.",
+  already_exists: "이미 사용 중인 코드입니다. 새 방 코드를 만들거나 홈에서 코드로 참가하세요.",
+};
 type InvestigationTool = "matrix" | "timeline" | "evidence" | "oath" | "contract";
 
 const PHASE_META = {
@@ -105,11 +126,11 @@ const VOICE_PREF_KEY = "black-midnight:voice-v2";
 type AudioWindow = Window & typeof globalThis & { webkitAudioContext?: typeof AudioContext };
 
 const TUTORIAL_SCENES = [
-  { tag: "SCENE 01 · 정체", title: "밤에는 역할이 움직입니다", copy: "마피아는 습격하고, 의사와 경호원은 누군가를 지키며, 탐정은 단 한 명의 진실을 확인합니다.", icon: Moon },
+  { tag: "SCENE 01 · 정체", title: "밤에는 역할이 움직입니다", copy: "마피아는 습격하고 의사는 치료해요. 탐정은 한 명이 마피아인지 조사하고 시민은 아침을 기다려요. 9인부터 경호원이 합류해요.", icon: Moon },
   { tag: "SCENE 02 · 감식", title: "단서는 범인을 포함합니다", copy: "새벽마다 공개되는 현장 단서는 실제 습격자와 무고한 용의자를 함께 가리킵니다. 후보들의 알리바이를 직접 비교하세요.", icon: Search },
-  { tag: "SCENE 03 · 토론", title: "낮에는 말이 증거입니다", copy: "모두 자유롭게 대화하면서 집중 발언자의 주장을 확인하세요. 질문과 신뢰·보류·의심 판단은 투표 전에 근거로 공개됩니다.", icon: MessageCircle },
+  { tag: "SCENE 03 · 토론", title: "낮에는 말이 증거입니다", copy: "단서와 달리 플레이어의 주장은 거짓일 수 있어요. 생존자에게 질문하고 내 수첩에 신뢰·보류·의심을 표시하세요.", icon: MessageCircle },
   { tag: "SCENE 04 · 재판", title: "지목은 곧 처형이 아닙니다", copy: "가장 많은 표를 받은 피고에게 최후 변론이 주어집니다. 진술을 들은 생존자들이 처형 또는 석방을 최종 결정합니다.", icon: Gavel },
-  { tag: "SCENE 05 · 복기", title: "모든 거짓말은 사건 파일에 남습니다", copy: "게임이 끝나면 현장 단서, 역할과 전체 진술을 되짚어 보세요. 다음 판에는 같은 거짓말이 통하지 않을 겁니다.", icon: BookOpen },
+  { tag: "SCENE 05 · 복기", title: "판결의 근거를 다시 보세요", copy: "게임이 끝나면 사건 복기에서 단서와 주요 진술, 표결을 확인하세요. 같은 멤버로 다시 시작할 수도 있어요.", icon: BookOpen },
 ];
 
 function makeRoom(mode: JoinMode = "party") {
@@ -136,17 +157,28 @@ function secondsLeft(deadline: number, now: number) {
 export default function GamePage() {
   const identity = useMe();
   const socketRef = useRef<GameSocket | null>(null);
-  const receivedPhaseRef = useRef<GameState["phase"] | null>(null);
+  const receivedPhaseRef = useRef<string | null>(null);
+  const chatAudienceRef = useRef<string | null>(null);
+  const [readPublic, setReadPublic] = useState(false);
+  const [inviteError, setInviteError] = useState(false);
   const soloLaunchRef = useRef(false);
   const chatScrollRef = useRef<HTMLDivElement>(null);
   const chatAtBottomRef = useRef(true);
   const chatComposingRef = useRef(false);
   const [hasNewChat, setHasNewChat] = useState(false);
   const [joined, setJoined] = useState(false);
-  const [joinExisting, setJoinExisting] = useState(false);
+  const [route, setRoute] = useState<Route>("party");
   const [nick, setNick] = useState("");
-  const [roomInput, setRoomInput] = useState("");
+  const [codes, setCodes] = useState<Record<Route, string>>({party: "", solo: "", first: "", join: ""});
+  const [entryReady, setEntryReady] = useState(false);
+  const [entryError, setEntryError] = useState("");
+  const [joinExisting, setJoinExisting] = useState(false);
   const [joinMode, setJoinMode] = useState<JoinMode>("party");
+  const submitting = useRef(false);
+  const updateCode = (value: string) => {
+    setEntryError("");
+    setCodes(prev => ({ ...prev, [route]: value }));
+  };
   const [room, setRoom] = useState("");
   const [status, setStatus] = useState<ConnStatus>("connecting");
   const [welcome, setWelcome] = useState<WelcomeMsg | null>(null);
@@ -173,7 +205,7 @@ export default function GamePage() {
   const [now, setNow] = useState(() => Date.now());
   const serverClockRef = useRef<{ server: number; monotonic: number } | null>(null);
   const [copied, setCopied] = useState(false);
-  const [invitedByLink, setInvitedByLink] = useState(false);
+
   const [installPrompt, setInstallPrompt] = useState<InstallPromptEvent | null>(null);
   const [, setStats] = useState<LocalStats>({ games: 0, wins: 0, streak: 0 });
   const [tutorialOpen, setTutorialOpen] = useState(false);
@@ -182,10 +214,10 @@ export default function GamePage() {
   const [inviteOpen, setInviteOpen] = useState(false);
   const [caseOpen, setCaseOpen] = useState(false);
   const [rankingOpen, setRankingOpen] = useState(false);
-  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
+  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[] | null>();
   const [passportOpen, setPassportOpen] = useState(false);
-  const [passport, setPassport] = useState<Passport | null>(null);
-  const [networkStatus, setNetworkStatus] = useState<GameStatus | null>(null);
+  const [passport, setPassport] = useState<Passport | null>();
+  const [networkStatus, setNetworkStatus] = useState<GameStatus | null>();
   const [voiceOn, setVoiceOn] = useState(true);
   const [voiceChatOn, setVoiceChatOn] = useState(false);
   const [voiceScope, setVoiceScope] = useState<string | null>(null);
@@ -206,10 +238,8 @@ export default function GamePage() {
   const [phaseAlert, setPhaseAlert] = useState<GameState["phase"] | null>(null);
   const [decisionFlash, setDecisionFlash] = useState<{ label: string; target: string } | null>(null);
   const pendingDecisionRef = useRef<{ kind: "action" | "vote" | "judge"; phase: string; target: string; execute?: boolean } | null>(null);
-  const [ballotReveal, setBallotReveal] = useState<{ entries: GameState["ballot_feed"]; visible: number } | null>(null);
   const previousPhase = useRef<string | null>(null);
   const phaseAlertTimer = useRef<number | null>(null);
-  const ballotRevealTimer = useRef<number | null>(null);
   const decisionFlashTimer = useRef<number | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
   const voiceRoomRef = useRef<VoiceRoom | null>(null);
@@ -224,6 +254,7 @@ export default function GamePage() {
   const narrationText = game && soundPhase ? phaseNarration(game, soundPhase) : "";
   const roundEventId = game?.round_event?.id ?? null;
   const launchPhase = game?.phase;
+  const launchPhaseId = game?.phase_id;
   const launchHost = game?.host;
   const launchPlayerId = game?.me.id;
   const roundEventTitle = game?.round_event?.title ?? "";
@@ -242,7 +273,8 @@ export default function GamePage() {
   const voicePeerKey = game?.players.filter((player) => player.voice && !player.bot && player.id !== game.me.id && !blockedPlayers.includes(player.id)).map((player) => player.id).sort().join("|") ?? "";
   const myVoicePresent = game?.players.find((player) => player.id === game.me.id)?.voice ?? false;
   const ghostChannel = Boolean(game && !["lobby", "gameover"].includes(game.phase) && (!game.me.alive || game.me.role === "spectator"));
-  const channelChat = (ghostChannel ? game?.ghost_chat : game?.chat) ?? [];
+  const readingPublic = ghostChannel && readPublic;
+  const channelChat = (ghostChannel && !readingPublic ? game?.ghost_chat : game?.chat) ?? [];
   const seenChatIndex = channelChat.findIndex((message) => message.id === seenChatId);
   const channelUnreadCount = seenChatIndex >= 0 ? channelChat.length - seenChatIndex - 1 : channelChat.length;
   const unreadChatCount = mobileTab === "talk" ? 0 : channelUnreadCount;
@@ -252,13 +284,34 @@ export default function GamePage() {
     let mounted = true;
     queueMicrotask(() => {
       if (!mounted) return;
-      const requestedRoom = params.get("room") || "";
-      const requestedMode: JoinMode = params.get("mode") === "first" || requestedRoom.startsWith("first-") ? "first" : params.get("mode") === "solo" || requestedRoom.startsWith("solo-") ? "solo" : "party";
-      setJoinMode(requestedMode);
-      setRoomInput(requestedRoom || makeRoom(requestedMode));
-      setInvitedByLink(Boolean(requestedRoom));
-      setJoinExisting(Boolean(requestedRoom));
-      setNick(localStorage.getItem("black-midnight:nick") || "");
+      let draft: Partial<Record<Route | "name", string>> = {};
+      try {
+        const parsed = JSON.parse(sessionStorage.getItem(DRAFT_KEY) || "{}");
+        if (parsed && Object.values(parsed).every(v => typeof v === "string")) draft = parsed;
+      } catch { sessionStorage.removeItem(DRAFT_KEY); }
+      const invited = params.has("room");
+      const requested = normalizeRoom(params.get("room") || "");
+      const name = draft.name ?? localStorage.getItem("black-midnight:nick") ?? "";
+      setNick(name);
+      setCodes({
+        first: draft.first ?? makeRoom("first"), solo: draft.solo ?? makeRoom("solo"),
+        party: draft.party ?? makeRoom(), join: invited ? requested : draft.join ?? "",
+      });
+      setEntryReady(true);
+      if (invited) {
+        if (!history.state?.entry) history.replaceState({ entry: "join" }, "");
+        setRoute("join");
+        if (requested && name && sessionStorage.getItem(SEAT_KEY) === requested &&
+            localStorage.getItem("black-midnight:terms-v1") === "1") {
+          setRoom(requested);
+          setJoinExisting(true);
+          setJoinMode(requested.startsWith("first-") ? "first" : requested.startsWith("solo-") ? "solo" : "party");
+          setJoined(true);
+        } else {
+          setJoinOpen(true);
+        }
+      } else if (params.get("view") === "passport") setPassportOpen(true);
+      else if (params.get("view") === "ranking") setRankingOpen(true);
       const savedStats = localStorage.getItem("black-midnight:stats");
       if (savedStats) {
         try { setStats(JSON.parse(savedStats) as LocalStats); } catch { localStorage.removeItem("black-midnight:stats"); }
@@ -289,37 +342,58 @@ export default function GamePage() {
 
 
   useEffect(() => {
-    let active = true;
-    fetchLeaderboard().then((entries) => { if (active) setLeaderboard(entries); }).catch(() => undefined);
-    const refreshStatus = () => fetchGameStatus().then((next) => { if (active) setNetworkStatus(next); }).catch(() => undefined);
-    void refreshStatus();
-    const refreshWhenVisible = () => { if (!document.hidden) void refreshStatus(); };
-    const timer = window.setInterval(refreshWhenVisible, 30_000);
-    document.addEventListener("visibilitychange", refreshWhenVisible);
-    return () => {
-      active = false;
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", refreshWhenVisible);
-    };
+    if (entryReady) sessionStorage.setItem(DRAFT_KEY, JSON.stringify({...codes, name: nick}));
+  }, [entryReady, codes, nick]);
+
+  const statusPending = useRef(false);
+  const refreshStatus = useCallback(async () => {
+    if (statusPending.current) return;
+    statusPending.current = true;
+    try {
+      const next = await fetchGameStatus();
+      setNetworkStatus(next?.status === "online" && Number.isFinite(next.players) ? next : null);
+    } catch { setNetworkStatus(null); }
+    finally { statusPending.current = false; }
   }, []);
 
   useEffect(() => {
-    if (!identity?.coders_id) {
+    if (joined) return;
+    queueMicrotask(() => void refreshStatus());
+    const refreshWhenVisible = () => { if (!document.hidden) void refreshStatus(); };
+    const timer = window.setInterval(refreshWhenVisible, 30_000);
+    document.addEventListener("visibilitychange", refreshWhenVisible);
+    window.addEventListener("online", refreshWhenVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refreshWhenVisible);
+      window.removeEventListener("online", refreshWhenVisible);
+    };
+  }, [joined, refreshStatus]);
+
+  useEffect(() => {
+    if (!rankingOpen) return;
+    let active = true;
+    fetchLeaderboard().then(entries => { if (active) setLeaderboard(entries); }).catch(() => { if (active) setLeaderboard(null); });
+    return () => { active = false; };
+  }, [rankingOpen]);
+
+  useEffect(() => {
+    if (!identity?.coders_id || !passportOpen) {
       return;
     }
     let active = true;
-    fetchPassport().then((data) => { if (active) setPassport(data); }).catch(() => undefined);
+    fetchPassport().then((data) => { if (active) setPassport(data); }).catch(() => { if (active) setPassport(null); });
     return () => { active = false; };
-  }, [identity?.coders_id]);
+  }, [identity?.coders_id, passportOpen]);
 
   useEffect(() => {
     if (game?.phase !== "gameover") return;
     const timer = window.setTimeout(() => {
       fetchLeaderboard().then(setLeaderboard).catch(() => undefined);
-      fetchPassport().then(setPassport).catch(() => undefined);
+      if (identity?.coders_id) fetchPassport().then(setPassport).catch(() => undefined);
     }, 900);
     return () => window.clearTimeout(timer);
-  }, [game?.phase]);
+  }, [game?.phase, identity?.coders_id]);
 
   useEffect(() => {
     if (!joined) return;
@@ -339,9 +413,14 @@ export default function GamePage() {
     document.body.style.overflow = "hidden";
     const topDialog = () => [...document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]')].at(-1);
     const openedDialog = topDialog();
+    const background = openedDialog?.parentElement ? [...openedDialog.parentElement.children]
+      .filter((node): node is HTMLElement => node instanceof HTMLElement && node !== openedDialog && !node.inert) : [];
+    const coveredDialogs = background.filter(node => node.matches('[role="dialog"]'));
+    background.forEach(node => { node.inert = true; });
+    coveredDialogs.forEach(node => { node.setAttribute("aria-hidden", "true"); });
     // Keep each layer's original trigger across nested modal effects.
     if (openedDialog && !returnFocusByDialog.has(openedDialog)) returnFocusByDialog.set(openedDialog, previousFocus);
-    const tabbable = (dialog: HTMLElement) => [...dialog.querySelectorAll<HTMLElement>('button:not([disabled]), a[href], input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])')]
+    const tabbable = (dialog: HTMLElement) => [...dialog.querySelectorAll<HTMLElement>('button:not([disabled]), a[href], input:not([disabled]), textarea:not([disabled]), select:not([disabled]), summary, [tabindex]:not([tabindex="-1"])')]
       .filter((element) => element.tabIndex >= 0 && element.getClientRects().length > 0);
     const initialFocus = window.requestAnimationFrame(() => {
       const dialog = topDialog();
@@ -361,10 +440,13 @@ export default function GamePage() {
         }
         return;
       }
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || event.isComposing) return;
       event.preventDefault();
       if (reportTarget) setReportTarget(null);
-      else if (legalPage) setLegalPage(null);
+      else if (legalPage) {
+        if (history.state?.legal) history.back();
+        else setLegalPage(null);
+      }
       else if (settingsOpen) setSettingsOpen(false);
       else if (rankingOpen) setRankingOpen(false);
       else if (passportOpen) setPassportOpen(false);
@@ -374,10 +456,15 @@ export default function GamePage() {
         localStorage.setItem("black-midnight:tutorial-seen", "1");
         setTutorialOpen(false);
       }
-      else if (joinOpen) setJoinOpen(false);
+      else if (joinOpen) {
+        history.replaceState(null, "", location.pathname);
+        setJoinOpen(false);
+      }
     };
     window.addEventListener("keydown", closeTopModal);
     return () => {
+      coveredDialogs.forEach(node => { node.removeAttribute("aria-hidden"); });
+      background.forEach(node => { node.inert = false; });
       document.body.style.overflow = previousOverflow;
       window.cancelAnimationFrame(initialFocus);
       window.removeEventListener("keydown", closeTopModal);
@@ -418,7 +505,7 @@ export default function GamePage() {
       setMobileTab(
         game.phase === "reveal" ? "role"
           : game.phase === "defense" ? "talk"
-            : ["dawn", "result", "gameover"].includes(game.phase) ? "case"
+            : ["dawn", "result"].includes(game.phase) ? "case"
               : "suspects",
       );
       setInvestigationTool(
@@ -429,15 +516,12 @@ export default function GamePage() {
       if (phaseAlertTimer.current) window.clearTimeout(phaseAlertTimer.current);
       // A non-blocking phase cue stays visible long enough to read; the live HUD remains authoritative.
       phaseAlertTimer.current = window.setTimeout(() => setPhaseAlert(null), 4200);
-      if (ballotRevealTimer.current) window.clearTimeout(ballotRevealTimer.current);
-      if (game.phase === "defense" && game.ballot_feed.length) {
-        ballotRevealTimer.current = window.setTimeout(() => setBallotReveal({ entries: game.ballot_feed, visible: 0 }), 6500);
-      }
     }
-    if (previousPhase.current && previousPhase.current !== game.phase && "vibrate" in navigator) {
+    if (previousPhase.current && previousPhase.current !== game.phase && "vibrate" in navigator && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
       navigator.vibrate(game.phase === "vote" || game.phase === "night" ? [70, 35, 70] : 45);
     }
-    if (game.phase === "gameover" && previousPhase.current !== "gameover") {
+    if (game.phase === "gameover" && previousPhase.current !== "gameover" && localStorage.getItem("black-midnight:last-finish") !== game.phase_id) {
+      localStorage.setItem("black-midnight:last-finish", game.phase_id);
       const won = (game.winner === "mafia" && game.me.role === "mafia")
         || (game.winner === "citizen" && !["mafia", "trickster", "spectator"].includes(game.me.role))
         || (game.winner === "trickster" && game.me.role === "trickster");
@@ -454,7 +538,6 @@ export default function GamePage() {
   useEffect(() => () => {
     voiceIntentRef.current = false;
     if (phaseAlertTimer.current) window.clearTimeout(phaseAlertTimer.current);
-    if (ballotRevealTimer.current) window.clearTimeout(ballotRevealTimer.current);
     if (decisionFlashTimer.current) window.clearTimeout(decisionFlashTimer.current);
     if (audioContextRef.current) void audioContextRef.current.close();
     voiceRoomRef.current?.stop();
@@ -598,23 +681,14 @@ export default function GamePage() {
         setGame(null);
         setJoined(false);
         setJoinOpen(true);
-        setNotice(
-          reason === "seat_unauthorized"
-            ? "이 좌석은 다른 로그인 계정의 기록입니다. 플레이하던 계정으로 다시 로그인한 뒤 접속해 주세요. 좌석 식별키는 유지됩니다."
-            : reason === "room_not_found"
-            ? "이 코드를 사용하는 방이 없습니다. 초대 코드나 링크를 확인해 주세요."
-            : reason === "session_replaced"
-              ? "다른 탭에서 이 사건에 접속했습니다. 게임은 최신 탭에서 이어집니다."
-              : reason === "room_full"
-            ? "이 방은 정원이 가득 찼습니다. 다른 사건 코드를 선택해 주세요."
-            : reason === "solo_room"
-              ? "혼자 수사 전용 방입니다. 친구와 플레이하려면 친구 방을 새로 만들어 주세요."
-              : reason === "server_busy"
-                ? "현재 접속자가 많아 잠시 입장이 제한됩니다. 10초 후 다시 시도해 주세요."
-                : "방장이 좌석을 정리했습니다. 새 사건에 다시 합류해 주세요."
-        );
-        // A failed entry needs a readable recovery state, not a short toast.
-        // Clear it when the player explicitly starts another entry attempt.
+        history.replaceState({ entry: "join" }, "");
+        submitting.current = false;
+        if (sessionStorage.getItem(SEAT_KEY) === room) {
+          sessionStorage.removeItem(SEAT_KEY);
+          setRoute("join");
+          setCodes(prev => ({...prev, join: room}));
+        }
+        setEntryError(admissionErrors[reason]);
       },
       onMessage: (raw) => {
         const msg = raw as WelcomeMsg | GameState | VoiceConfiguration | { t: "error" | "notice"; message: string } | { t: "voice_signal"; from: string; data: VoiceSignal; scope: string };
@@ -623,6 +697,7 @@ export default function GamePage() {
             voiceAccessRef.current = { scope: null, ids: [] };
             setVoiceScope(null);
           }
+          sessionStorage.setItem(SEAT_KEY, room);
           setWelcome(msg as WelcomeMsg);
           // Only an authenticated resumed welcome can re-announce voice intent.
           if (voiceIntentRef.current) {
@@ -657,8 +732,32 @@ export default function GamePage() {
           voiceAccessRef.current = access;
           voiceRoomRef.current?.configureScope(access.scope, access.ids);
           setVoiceScope(access.scope);
-          const phaseChanged = receivedPhaseRef.current !== next.phase;
-          receivedPhaseRef.current = next.phase;
+          const phaseChanged = receivedPhaseRef.current !== next.phase_id;
+          receivedPhaseRef.current = next.phase_id;
+          const audience = !["lobby", "gameover"].includes(next.phase) && !next.me.alive
+            ? "ghost" : next.phase === "night" && next.me.role === "mafia" ? "mafia" : "public";
+          // A private draft must never migrate to another audience.
+          if (chatAudienceRef.current !== audience || (phaseChanged && next.phase === "lobby")) {
+            setChatText("");
+            setReadPublic(false);
+            setSeenChatId(null);
+            chatAtBottomRef.current = true;
+            setHasNewChat(false);
+            chatAudienceRef.current = audience;
+          }
+          if (phaseChanged) {
+            setDecisionFlash(null);
+            setQuestionText("");
+            setTipText("");
+            setWillText("");
+            if (next.phase !== "lobby") setInviteOpen(false);
+            if (next.phase === "lobby" || next.phase === "reveal") {
+              setMemoryText("");
+              setEvidence({});
+              setCaseOpen(false);
+              setInviteError(false);
+            }
+          }
           setGame({
             ...next,
             players: next.players.map((player) => ({ ...player, score: player.score ?? 0, voice: player.voice ?? false })),
@@ -772,26 +871,14 @@ export default function GamePage() {
     if (!joined || !["solo", "first"].includes(joinMode) || launchPhase !== "lobby" || launchHost !== launchPlayerId) return;
     if (soloLaunchRef.current) return;
     soloLaunchRef.current = true;
-    let attempts = 0;
-    let retryTimer: number | null = null;
-    const launch = () => {
-      attempts += 1;
-      const sent = socketRef.current?.send({ t: joinMode === "first" ? "first_start" : "solo_start" }) ?? false;
-      if (!sent || attempts >= 4) {
-        if (retryTimer) window.clearInterval(retryTimer);
-        retryTimer = null;
-        if (!sent) soloLaunchRef.current = false;
-      }
-    };
     const firstTimer = window.setTimeout(() => {
-      launch();
-      if (attempts < 4) retryTimer = window.setInterval(launch, 1400);
+      socketRef.current?.send({ t: joinMode === "first" ? "first_start" : "solo_start", phase_id: launchPhaseId });
     }, 220);
     return () => {
       window.clearTimeout(firstTimer);
-      if (retryTimer) window.clearInterval(retryTimer);
+      soloLaunchRef.current = false;
     };
-  }, [joined, joinMode, launchHost, launchPhase, launchPlayerId]);
+  }, [joined, joinMode, launchHost, launchPhase, launchPhaseId, launchPlayerId]);
 
   // The landing page is intentionally long. When a player opens the join
   // sheet from its lower CTA, browsers preserve the old scroll offset while
@@ -808,15 +895,6 @@ export default function GamePage() {
     return () => window.cancelAnimationFrame(frame);
   }, [joined, room]);
 
-  useEffect(() => {
-    if (!ballotReveal) return;
-    if (ballotReveal.visible < ballotReveal.entries.length) {
-      const timer = window.setTimeout(() => setBallotReveal((current) => current ? { ...current, visible: current.visible + 1 } : null), 550);
-      return () => window.clearTimeout(timer);
-    }
-    const timer = window.setTimeout(() => setBallotReveal(null), 900);
-    return () => window.clearTimeout(timer);
-  }, [ballotReveal]);
 
   useEffect(() => {
     if (!voiceChatOn || status !== "open") return;
@@ -835,48 +913,54 @@ export default function GamePage() {
 
   const submitJoin = (event: FormEvent) => {
     event.preventDefault();
-    const safeNick = nick.trim().slice(0, 16);
-    let safeRoom = roomInput.trim().toLowerCase().replace(/[^a-z0-9-]/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "").slice(0, 32) || makeRoom(joinMode);
-    if (joinMode === "first" && !safeRoom.startsWith("first-")) safeRoom = `first-${safeRoom}`.slice(0, 32);
-    if (joinMode === "solo" && !safeRoom.startsWith("solo-")) safeRoom = `solo-${safeRoom}`.slice(0, 32);
-    if (!safeNick || !termsAccepted || (joinExisting && !roomInput.trim())) return;
+    const { name: safeNick, room: safeRoom, invalidName, invalidRoom } =
+      validateEntry(route, identity?.display_name || nick, codes[route], Boolean(identity?.display_name));
+    if (invalidName || invalidRoom || !termsAccepted || submitting.current) return;
+    submitting.current = true;
+    setEntryError("");
+    setJoinExisting(route === "join");
+    setJoinMode(route === "join" ? "party" : route);
     setNotice("");
     localStorage.setItem("black-midnight:terms-v1", "1");
     localStorage.setItem("black-midnight:nick", safeNick);
     const query = new URLSearchParams({ room: safeRoom });
-    if (joinMode !== "party") query.set("mode", joinMode);
+    if (route === "solo" || route === "first") query.set("mode", route);
     history.replaceState(null, "", `?${query.toString()}`);
     soloLaunchRef.current = false;
     setNick(safeNick);
     setRoom(safeRoom);
+    setStatus("connecting");
     setJoinOpen(false);
     setJoined(true);
   };
 
-  const cancelJoin = () => {
+  const cancelJoin = (home = false) => {
+    submitting.current = false;
+    sessionStorage.removeItem(SEAT_KEY);
+    history.replaceState(null, "", location.pathname);
     voiceIntentRef.current = false;
     voiceConfigurationRef.current = null;
     voiceRoomRef.current?.stop();
     voiceRoomRef.current = null;
     setVoiceChatOn(false);
-    socketRef.current?.close();
+    socketRef.current?.close(true);
     socketRef.current = null;
     soloLaunchRef.current = false;
     setJoined(false);
-    setJoinOpen(true);
+    setJoinOpen(!home);
     setWelcome(null);
     setGame(null);
     setStatus("connecting");
-    setNotice("입장을 취소했습니다. 방 코드를 확인한 뒤 다시 시도해 주세요.");
-    window.setTimeout(() => setNotice(""), 3200);
+    setNotice("");
+    setEntryError(home ? "" : "연결을 중단했습니다. 입력을 확인한 뒤 다시 시도하세요.");
   };
 
   const send = (message: object) => {
     const command = message as { t?: string };
-    const payload = ["action", "vote", "judge"].includes(command.t ?? "")
-      ? { ...message, phase_id: game?.phase_id }
-      : message;
-    const sent = socketRef.current?.send(payload) ?? false;
+    const transportOnly = command.t?.startsWith("voice_") || command.t === "report";
+    // Bind to the snapshot that rendered this action, never a later socket event.
+    const payload = transportOnly ? message : { ...message, phase_id: game?.phase_id };
+    const sent = (transportOnly || status === "open") && (socketRef.current?.send(payload) ?? false);
     if (!sent) {
       setNotice("연결을 복구하는 중입니다. 입력은 전송되지 않았으니 연결 후 다시 시도해 주세요.");
       window.setTimeout(() => setNotice(""), 3200);
@@ -894,8 +978,7 @@ export default function GamePage() {
   const submitReport = (event: FormEvent) => {
     event.preventDefault();
     if (!reportTarget) return;
-    send({ t: "report", target: reportTarget.id, reason: reportReason });
-    setReportTarget(null);
+    if (send({ t: "report", target: reportTarget.id, reason: reportReason })) setReportTarget(null);
   };
   const me = game?.players.find((player) => player.id === game.me.id);
   const role = game?.me.role || "citizen";
@@ -918,19 +1001,22 @@ export default function GamePage() {
   const accusedPlayer = game?.players.find((player) => player.id === game.accused_id) ?? null;
   const accusedIndex = accusedPlayer && game ? game.players.findIndex((player) => player.id === accusedPlayer.id) : 0;
   const isAccused = Boolean(game && game.me.id === game.accused_id);
-  const unreadyPlayers = game?.players.filter((player) => !player.bot && player.id !== game.host && !player.ready) ?? [];
-  const readyHumans = game?.players.filter((player) => !player.bot && (player.id === game.host || player.ready)).length ?? 0;
-  const humanCount = game?.players.filter((player) => !player.bot).length ?? 0;
+  const unreadyPlayers = game?.players.filter((player) => player.connected && !player.bot && player.id !== game.host && !player.ready) ?? [];
+  const readyHumans = game?.players.filter((player) => player.connected && !player.bot && (player.id === game.host || player.ready)).length ?? 0;
+  const humanCount = game?.players.filter((player) => player.connected && !player.bot).length ?? 0;
+  const readySeats = game?.players.filter((player) => player.bot || player.connected).length ?? 0;
+  const decision = decisionFlash?.label.includes("확인 중") ? decisionFlash.label : game && decisionSummary(game);
+  const inviteAllowed = game?.phase === "lobby" && game.lobby_mode === "party";
   const currentSpeaker = game?.players.find((player) => player.id === game.speaker_id) ?? null;
   const currentSpeakerIndex = currentSpeaker && game ? game.players.findIndex((player) => player.id === currentSpeaker.id) : 0;
   const isCurrentSpeaker = Boolean(game && game.me.id === game.speaker_id);
   const speakerRemaining = game ? secondsLeft(game.speaker_deadline, now) : 0;
-  const canChat = ghostChannel || Boolean(game && ["lobby", "gameover"].includes(game.phase)
+  const canChat = (ghostChannel && !readingPublic) || Boolean(game && ["lobby", "gameover"].includes(game.phase)
     || game?.phase === "vote" && game.me.alive && role !== "spectator"
     || game?.phase === "day" && game.me.alive
     || game?.phase === "defense" && isAccused && game.me.alive
     || game?.phase === "night" && role === "mafia" && game.me.alive);
-  const canReact = Boolean(game && ["day", "vote", "defense", "verdict", "gameover"].includes(game.phase));
+  const canReact = Boolean(game && (game.phase === "gameover" || (game.me.alive && ["day", "vote"].includes(game.phase))));
   const playerLabel = (id: string | undefined, name: string) => {
     const index = id ? game?.players.findIndex((player) => player.id === id) ?? -1 : -1;
     return index >= 0 ? `${String(index + 1).padStart(2, "0")} · ${name}` : name;
@@ -951,16 +1037,13 @@ export default function GamePage() {
       if (game.phase === "vote") return player.id !== game.me.id;
       if (game.phase !== "night") return false;
       if (role === "mafia") return !player.mafia;
-      if (role === "detective") return player.id !== game.me.id;
-      return role === "doctor" || role === "bodyguard";
+      if (role === "detective" || role === "bodyguard") return player.id !== game.me.id;
+      return role === "doctor";
     });
   }, [game, role]);
 
   const targetPlayerIds = useMemo(() => new Set(targetPlayers.map((player) => player.id)), [targetPlayers]);
-  const visibleChat = useMemo(
-    () => (ghostChannel ? game?.ghost_chat ?? [] : game?.chat ?? []).filter((message) => !message.from_id || !blockedPlayers.includes(message.from_id)) ?? [],
-    [blockedPlayers, game?.chat, game?.ghost_chat, ghostChannel],
-  );
+  const visibleChat = channelChat.filter((message) => !message.from_id || !blockedPlayers.includes(message.from_id));
   const suspicionByPlayer = useMemo(() => {
     const result = new Map<string, number>();
     if (!game) return result;
@@ -977,17 +1060,22 @@ export default function GamePage() {
     return result;
   }, [game]);
 
-  const actionCopy = role === "mafia" ? "습격할 시민" : role === "doctor" ? "치료할 사람" : "조사할 사람";
+  const actionCopy = role === "mafia" ? "습격할 사람" : role === "doctor" ? "치료할 사람" : "조사할 사람";
   const refinedActionCopy = role === "bodyguard" ? "경호할 사람" : actionCopy;
-  const currentDirective = !game || game.phase === "lobby" ? "용의자를 모으고 모두 준비 상태인지 확인하세요."
+  const lobbyDirective = !game ? "" : !inviteAllowed ? "역할을 배정하고 있습니다."
+    : game.host !== game.me.id && !me?.ready ? "준비하기를 눌러 방장에게 알려 주세요."
+    : readySeats < game.min_players ? `시작하려면 ${game.min_players - readySeats}명이 더 필요합니다. 친구를 초대하거나 AI로 채우세요.`
+    : unreadyPlayers.length ? `${unreadyPlayers.length}명이 아직 준비 중입니다.`
+    : game.host === game.me.id ? "준비가 끝났습니다. 게임을 시작하세요." : "방장이 시작할 때까지 기다려 주세요.";
+  const currentDirective = !game || game.phase === "lobby" ? lobbyDirective
     : game.phase !== "gameover" && (!game.me.alive || role === "spectator") ? "관전 중입니다. 생존자의 진술과 사건 기록을 비교하세요."
     : game.phase === "reveal" ? roleMeta.goal
     : game.phase === "night" ? (["mafia", "doctor", "detective", "bodyguard"].includes(role) ? roleMeta.power : "침묵을 유지하고 아침의 사건 보고를 기다리세요.")
     : game.phase === "day" ? (game.me.can_challenge && game.claims.some((claim) => claim.round === game.round && claim.speaker_id !== game.me.id) ? "진술과 밤의 기록을 나란히 읽고, 근거를 제시해 질문하세요." : game.speaker_id === game.me.id ? "당신의 집중 발언입니다. 확인한 사실과 판단을 공식 진술로 남기세요." : "자유롭게 대화하고 집중 발언자의 근거를 들어보세요. 기록이 모이면 질문할 수 있습니다.")
-    : game.phase === "vote" ? "개인 기록과 공개 발언을 대조한 뒤 최종 표를 봉인하세요."
+    : game.phase === "vote" ? "변론을 들을 한 명을 지목하세요. 최다 득표 동률이나 지목 0표면 처형 없이 넘어갑니다."
     : game.phase === "defense" ? (isAccused ? "당신의 마지막 변론입니다. 행동과 주장을 명확히 설명하세요." : "피고의 마지막 진술에서 모순을 찾으세요.")
-    : game.phase === "verdict" ? (isAccused ? "도시의 최종 결정을 기다리세요." : "감정이 아닌 발언과 사건 기록을 근거로 판결하세요.")
-    : game.phase === "gameover" ? "최종 사건 파일을 복기하고 다음 판의 전략을 세우세요."
+    : game.phase === "verdict" ? (isAccused ? "피고는 판결에서 제외됩니다." : `${accusedPlayer?.n ?? "피고"}의 처형과 석방 중 고르세요. 동률이면 석방합니다.`)
+    : game.phase === "gameover" ? victoryReason(game)
     : "사건 보고를 확인하고 다음 단계에 대비하세요.";
 
   const nextPhaseLabel = !game || game.phase === "lobby" ? PHASE_META.reveal[0]
@@ -1047,21 +1135,27 @@ export default function GamePage() {
     setTutorialOpen(false);
   };
 
+  const inviteLink = () => `${location.origin}/?room=${encodeURIComponent(room)}`;
   const copyInvite = async () => {
-    await navigator.clipboard.writeText(`${location.origin}/?room=${room}`);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1800);
+    try {
+      await navigator.clipboard.writeText(inviteLink());
+      setInviteError(false);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      setCopied(false);
+      setInviteError(true);
+      setInviteOpen(true);
+    }
   };
 
   const shareInvite = async () => {
-    const url = `${location.origin}/?room=${room}`;
-    const text = `검은 자정 방 '${room}'에 초대합니다. 역할은 비밀, 거짓말은 자유. 지금 입장하세요!`;
-    if (navigator.share) {
-      await navigator.share({ title: "검은 자정 초대", text, url }).catch(() => undefined);
-      return;
+    if (!navigator.share) return copyInvite();
+    try {
+      await navigator.share({ title: "검은 자정 초대", text: `검은 자정 방 '${room}'에 초대합니다.`, url: inviteLink() });
+    } catch (error) {
+      if (!(error instanceof Error && error.name === "AbortError")) setInviteError(true);
     }
-    await navigator.clipboard.writeText(`${text}\n${url}`);
-    setNotice("초대 메시지를 복사했습니다.");
   };
 
   const createPoster = async (kind: "invite" | "result") => {
@@ -1172,6 +1266,16 @@ export default function GamePage() {
       },
       (summary) => { if (voiceRoomRef.current === room) setVoiceConnection(summary); },
       () => { socketRef.current?.send({ t: "voice_config" }); },
+      () => {
+        if (voiceRoomRef.current !== room) return;
+        voiceRoomRef.current = null;
+        voiceIntentRef.current = false;
+        socketRef.current?.send({ t: "voice_presence", enabled: false });
+        setVoiceChatOn(false);
+        setMicMuted(false);
+        setNotice("마이크 연결이 끊겼습니다. 장치를 확인하고 다시 참여하거나 텍스트로 계속하세요.");
+        window.setTimeout(() => setNotice(""), 4200);
+      },
     );
     voiceRoomRef.current = room;
     if (voiceConfigurationRef.current) room.configureIce(voiceConfigurationRef.current);
@@ -1187,9 +1291,9 @@ export default function GamePage() {
     } catch (error) {
       room.stop();
       if (voiceRoomRef.current === room) voiceRoomRef.current = null;
-      setNotice(error instanceof Error && error.message.includes("지원")
-        ? error.message
-        : "마이크 권한을 허용해야 음성 채팅에 참여할 수 있습니다.");
+      setNotice(error instanceof Error && error.name === "NotAllowedError"
+        ? "마이크 접근이 차단됐습니다. 브라우저에서 허용하거나 텍스트로 계속하세요."
+        : "마이크를 사용할 수 없습니다. 장치를 확인하거나 텍스트로 계속하세요.");
       window.setTimeout(() => setNotice(""), 4200);
     } finally {
       voiceJoinPendingRef.current = false;
@@ -1223,7 +1327,7 @@ export default function GamePage() {
     setDecisionFlash({ label: "서버 접수 확인 중", target: playerLabel(selectedPlayer.id, selectedPlayer.n) });
     if (decisionFlashTimer.current) window.clearTimeout(decisionFlashTimer.current);
     decisionFlashTimer.current = window.setTimeout(() => setDecisionFlash(null), 2600);
-    if ("vibrate" in navigator) navigator.vibrate(kind === "vote" ? [45, 30, 90] : 60);
+    if ("vibrate" in navigator && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) navigator.vibrate(kind === "vote" ? [45, 30, 90] : 60);
   };
 
   const commitSkip = () => {
@@ -1239,7 +1343,7 @@ export default function GamePage() {
     setDecisionFlash({ label: "판결 접수 확인 중", target: accusedPlayer ? playerLabel(accusedPlayer.id, accusedPlayer.n) : "피고" });
     if (decisionFlashTimer.current) window.clearTimeout(decisionFlashTimer.current);
     decisionFlashTimer.current = window.setTimeout(() => setDecisionFlash(null), 2600);
-    if ("vibrate" in navigator) navigator.vibrate(execute ? [45, 30, 90] : 55);
+    if ("vibrate" in navigator && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) navigator.vibrate(execute ? [45, 30, 90] : 55);
   };
 
   const submitChat = (event: FormEvent) => {
@@ -1331,20 +1435,50 @@ export default function GamePage() {
     }).join("\n");
     const tips = game.tips.map((tip) => `DAY ${tip.round} · 익명 제보 — ${tip.text}`).join("\n");
     const history = game.case_log.map((line, index) => `${String(index + 1).padStart(2, "0")}  ${line}`).join("\n");
-    await navigator.clipboard.writeText(`[검은 자정 · ${room}]\n${roles}\n\n현장 단서\n${clues || "아직 확보된 단서 없음"}\n\n증거 연결 고리\n${theories || "봉인된 가설 없음"}\n\n익명 제보\n${tips || "도착한 익명 제보 없음"}\n\n사건 기록\n${history}`);
-    setNotice("전체 사건 기록을 복사했습니다.");
+    try {
+      await navigator.clipboard.writeText(`[검은 자정 · ${room}]\n${roles}\n\n현장 단서\n${clues || "아직 확보된 단서 없음"}\n\n증거 연결 고리\n${theories || "봉인된 가설 없음"}\n\n익명 제보\n${tips || "도착한 익명 제보 없음"}\n\n사건 기록\n${history}`);
+      setNotice("전체 사건 기록을 복사했습니다.");
+    } catch {
+      setNotice("기록을 복사하지 못했습니다. 브라우저의 클립보드 권한을 확인해 주세요.");
+    }
   };
 
-  const chooseJoinMode = (mode: JoinMode) => {
-    setJoinMode(mode);
-    setJoinExisting(invitedByLink);
-    if (!invitedByLink) setRoomInput(makeRoom(mode));
-  };
+  // The platform mounts its support link outside React. Keep its URL and behavior.
+  useEffect(() => {
+    const localizeSupport = () => {
+      const link = document.querySelector<HTMLAnchorElement>('a[href^="https://coders.kr/support?site=black-midnight"]');
+      if (!link) return;
+      const label = link.querySelector("span");
+      if (label?.textContent === "Donate") label.textContent = "후원하기";
+      const container = link.parentElement;
+      if (container?.parentElement === document.body) container.dataset.midnightSupport = "";
+      link.setAttribute("aria-label", "후원하기");
+    };
+    localizeSupport();
+    const observer = new MutationObserver(localizeSupport);
+    observer.observe(document.body, { childList: true });
+    return () => observer.disconnect();
+  }, []);
 
-  const focusJoinCard = (mode: JoinMode = "party") => {
-    chooseJoinMode(mode);
+  const openEntry = (next: Route) => {
+    if (!entryReady || joinOpen) return;
+    setNotice("");
+    setEntryError("");
+    setRoute(next);
     setJoinOpen(true);
+    history.pushState({entry: next}, "", location.pathname);
   };
+
+  useEffect(() => {
+    const onBack = () => {
+      if (joined) return;
+      setLegalPage(history.state?.legal ?? null);
+      setJoinOpen(Boolean(history.state?.entry));
+      if (history.state?.entry) setRoute(history.state.entry);
+    };
+    window.addEventListener("popstate", onBack);
+    return () => window.removeEventListener("popstate", onBack);
+  }, [joined]);
 
   if (!joined) {
     return (
@@ -1353,47 +1487,32 @@ export default function GamePage() {
         {notice && <div className="toast" role="status">{notice}</div>}
         <MidnightLanding
           players={networkStatus?.players ?? null}
-          invited={invitedByLink}
-          onPlay={(mode) => focusJoinCard(invitedByLink ? joinMode : mode)}
-          onJoin={() => { chooseJoinMode("party"); if (!invitedByLink) setRoomInput(""); setJoinExisting(true); setJoinOpen(true); }}
+          statusFailed={networkStatus === null}
+          onPlay={openEntry}
+          onJoin={() => openEntry("join")}
           onGuide={() => { setTutorialStep(0); setTutorialOpen(true); }}
           onRanking={() => setRankingOpen(true)}
           onPassport={() => setPassportOpen(true)}
           onSettings={() => setSettingsOpen(true)}
         />
 
-        {joinOpen && <div className="join-gate" role="dialog" aria-modal="true" aria-labelledby="join-gate-title" onMouseDown={(event) => { if (event.target === event.currentTarget) setJoinOpen(false); }}>
-          <section className="join-card">
-            <button className="join-gate-close" type="button" onClick={() => setJoinOpen(false)} aria-label="입장 패널 닫기"><X size={20} /></button>
-            <div className="join-scanline" />
-            <div className="join-card-top"><span>PRIVATE CASE TABLE</span><span className="live-dot">온라인</span></div>
-            {invitedByLink && <div className="invited-room"><UserPlus size={15} /><span><b>비밀 초대장이 도착했습니다</b><small>{roomInput} 사건에 합류합니다. 정원은 접속 시 확인됩니다.</small></span></div>}
-            <div className="join-object-seal" aria-hidden="true"><LockKeyhole size={24} /><span>SEALED</span></div>
-            <h2 id="join-gate-title">{invitedByLink ? "수사 초대에 응답" : joinMode === "first" ? "첫 사건 브리핑 시작" : joinMode === "solo" ? "혼자 수사 방 만들기" : joinExisting ? "방 코드로 참가" : "친구와 함께 방 만들기"}</h2>
-            <p>{joinMode === "first" ? "AI 3명과 실제 규칙으로 짧은 첫 경기를 합니다. 역할과 단계가 바뀔 때 진행관이 다음 행동을 설명해요." : joinMode === "solo" ? "AI 용의자 7명이 자동으로 합류합니다. 이름을 정하면 혼자서 한 판을 시작할 수 있어요." : joinExisting ? "친구에게 받은 초대 링크나 방 코드로 참가합니다." : "새 방을 만들고 링크를 공유하세요. 친구는 각자 이름을 정해 바로 합류할 수 있습니다."}</p>
-            {!invitedByLink && <div className="join-mode-picker" role="group" aria-label="플레이 방식 선택">
-              <button type="button" aria-pressed={joinMode === "party"} className={joinMode === "party" ? "active" : ""} onClick={() => chooseJoinMode("party")}><Users size={17} /><span><b>친구와 함께</b><small>4–12인 · 초대 링크</small></span></button>
-              <button type="button" aria-pressed={joinMode === "solo"} className={joinMode === "solo" ? "active solo" : ""} onClick={() => chooseJoinMode("solo")}><Bot size={17} /><span><b>혼자 수사</b><small>AI 7명 · 한 판 완주</small></span></button>
-              <button type="button" aria-pressed={joinMode === "first"} className={joinMode === "first" ? "active first" : ""} onClick={() => chooseJoinMode("first")}><BookOpen size={17} /><span><b>첫 사건</b><small>AI 3명 · 단계별 안내</small></span></button>
-            </div>}
-            <div className="join-steps"><span className="active"><b>01</b>이름 설정</span><i /><span><b>02</b>{joinMode === "first" ? "역할별 안내" : joinMode === "solo" ? "AI 용의자 합류" : joinExisting ? "친구 방 합류" : "친구 초대"}</span><i /><span><b>03</b>{joinMode === "first" ? "함께 플레이" : "사건 시작"}</span></div>
-            <div className="join-warning"><Skull size={14} /><span>아무도 믿지 마세요. 목소리도 단서가 됩니다.</span></div>
-            <form onSubmit={submitJoin}>
-              <label><span>당신의 이름 <em>{nick.length}/16</em></span><input id="landing-nick" value={nick} onChange={(e) => setNick(e.target.value)} placeholder="게임에서 불릴 이름" maxLength={16} /></label>
-              <label><span>{joinExisting ? "초대받은 방 코드" : "방 코드"} <em>{invitedByLink ? "초대 링크에서 확인됨" : joinExisting ? "친구에게 받은 코드" : "입장 후 친구 초대에 사용"}</em></span><div className="room-field"><input aria-describedby="join-room-help" value={roomInput} onChange={(e) => { setRoomInput(e.target.value); setInvitedByLink(false); }} maxLength={32} placeholder={joinExisting ? "친구에게 받은 방 코드를 입력하세요" : "자동으로 생성된 방 코드"} required />{!joinExisting && <button type="button" onClick={() => { setRoomInput(makeRoom(joinMode)); setInvitedByLink(false); }} aria-label="새 방 코드 만들기"><RotateCcw size={15} /></button>}</div><small id="join-room-help" className="join-room-help">{invitedByLink ? "이 초대 링크가 지정한 방으로 연결됩니다." : joinExisting ? "초대 링크가 있다면 링크를 다시 열어도 참가할 수 있어요." : joinMode === "party" ? "친구를 부를 때는 입장 후 ‘친구 초대’에서 링크를 복사하세요." : joinMode === "solo" ? "혼자 플레이할 개인 방입니다. 다른 사람과 공유할 필요가 없어요." : "첫 사건을 만들기 위한 코드예요. 함께할 친구가 있을 때만 공유하세요."}</small></label>
-              <label className="terms-check"><input type="checkbox" checked={termsAccepted} onChange={(event) => setTermsAccepted(event.target.checked)} /><span><b>필수: 커뮤니티 규칙과 이용약관에 동의합니다</b><small><button type="button" onClick={() => setLegalPage("terms")}>이용약관</button> · <button type="button" onClick={() => setLegalPage("community")}>커뮤니티 가이드</button> · <button type="button" onClick={() => setLegalPage("privacy")}>개인정보</button></small></span></label>
-              <button className="primary-button join-enter-button" type="submit" disabled={!nick.trim() || !termsAccepted}><LogIn size={18} /><span>{!termsAccepted ? "필수 약관을 확인하고 동의하세요" : !nick.trim() ? "게임에서 사용할 이름을 입력하세요" : joinMode === "first" ? "첫 사건 입장" : joinMode === "solo" ? "AI 용의자와 혼자 시작" : joinExisting ? "초대받은 방에 입장" : "친구와 함께할 방 만들기"}</span><ChevronRight size={16} /></button>
-            </form>
-            {installPrompt && <button className="install-button" type="button" onClick={installApp}><Smartphone size={16} /> 홈 화면에 앱 설치</button>}
-            <div className="join-proof"><span><Check size={12} />설치 없음</span><span><Check size={12} />AI 인원 채우기</span><span><Check size={12} />실시간 음성</span></div>
-             <div className="join-foot">{joinMode === "first" ? <><BookOpen size={15} /> AI 3명과 실제 규칙을 플레이 · 역할별 안내 제공</> : joinMode === "solo" ? <><Bot size={15} /> AI 용의자 7명과 혼자 한 판 · AI가 자동 합류</> : joinExisting ? <><Link2 size={15} /> 초대 코드 확인 후 같은 방에 합류</> : <><Users size={15} /> 방을 만든 뒤 초대 링크 공유 · 최소 4명부터 시작</>}</div>
-          </section>
-        </div>}
-        {tutorialOpen && <TutorialModal step={tutorialStep} setStep={setTutorialStep} onClose={closeTutorial} />}
+        {joinOpen && <EntryPanel route={route} code={codes[route]} nick={identity?.display_name || nick} member={Boolean(identity?.display_name)}
+          status={networkStatus ? "온라인 · " + networkStatus.players + "명 접속" : networkStatus === null ? "인원 조회 실패" : "연결 확인 중"}
+          retry={refreshStatus} error={entryError} accepted={termsAccepted}
+          onName={value => { setEntryError(""); setNick(value); }}
+          onCode={updateCode} onNew={() => { if (route !== "join") updateCode(makeRoom(route)); }}
+          onLegal={page => {
+            history.replaceState({ entry: route }, "");
+            history.pushState({entry: route, legal: page}, "");
+            setLegalPage(page);
+          }}
+          onConsent={setTermsAccepted} onSubmit={submitJoin} onClose={() => { history.replaceState(null, "", location.pathname); setJoinOpen(false); }}
+          install={installPrompt && <button className="install-button" type="button" onClick={installApp}><Smartphone size={16} /> 홈 화면에 앱 설치</button>} />}
+        {tutorialOpen && <TutorialModal onStart={() => { closeTutorial(); openEntry("first"); }} step={tutorialStep} setStep={setTutorialStep} onClose={closeTutorial} />}
         {rankingOpen && <RankingModal entries={leaderboard} signedIn={Boolean(identity)} onClose={() => setRankingOpen(false)} />}
         {passportOpen && <PassportModal passport={passport} signedIn={Boolean(identity)} onClose={() => setPassportOpen(false)} />}
         {settingsOpen && <SettingsModal voiceOn={voiceOn} soundOn={soundOn} onVoice={toggleVoice} onSound={toggleSound} onLegal={setLegalPage} onClose={() => setSettingsOpen(false)} />}
-        {legalPage && <LegalModal page={legalPage} onClose={() => setLegalPage(null)} />}
+        {legalPage && <LegalModal page={legalPage} onClose={() => history.state?.legal ? history.back() : setLegalPage(null)} />}
       </main>
     );
   }
@@ -1401,8 +1520,8 @@ export default function GamePage() {
   if (!game || !welcome) {
     const loadingTitle = status === "reconnecting" ? "사건 서버에 다시 연결하는 중…" : "사건 서버에 연결하는 중…";
     const loadingCopy = status === "reconnecting"
-      ? "연결이 잠시 끊겼습니다. 방과 참가자 정보는 유지됩니다."
-      : "첫 접속은 서버가 깨어나는 동안 최대 30초가 걸릴 수 있습니다.";
+      ? "연결하지 못해 자동으로 재시도하고 있습니다. 입력한 정보는 유지됩니다."
+      : "서버가 입장을 확인하고 있습니다. 입력한 이름과 방 코드는 유지됩니다.";
     return (
       <main className="loading-screen">
         <div className="loading-card" role="status" aria-live="polite">
@@ -1411,7 +1530,8 @@ export default function GamePage() {
           <h1>{loadingTitle}</h1>
           <p>{loadingCopy}</p>
           <div className="loading-progress" aria-hidden="true"><i /></div>
-          <button type="button" onClick={cancelJoin}><ChevronLeft size={15} /> 입장 화면으로 돌아가기</button>
+          {status === "reconnecting" && <button type="button" onClick={() => socketRef.current?.retry()}>지금 다시 연결</button>}
+          <button type="button" onClick={() => cancelJoin()}><ChevronLeft size={15} /> 입장 화면으로 돌아가기</button>
         </div>
       </main>
     );
@@ -1422,7 +1542,7 @@ export default function GamePage() {
       <div className="grain" />
       <div className="city-atmosphere" aria-hidden="true"><i /><i /><i /></div>
       {notice && <div className="toast" role="status">{notice}</div>}
-      {status !== "open" && <div className="reconnect-veil" role="status" aria-live="assertive"><div><Radio size={22} /><span><b>사건 기록 재연결 중</b><small>저장된 사건 기록을 불러옵니다. 복구 확인 뒤 선택을 다시 전송해 주세요.</small></span><button type="button" onClick={() => socketRef.current?.retry()}>지금 다시 연결</button></div></div>}
+      {status !== "open" && <div className="reconnect-veil" role="status" aria-live="assertive"><div><Radio size={22} /><span><b>사건 기록 재연결 중</b><small>저장된 사건 기록을 불러옵니다. 복구 확인 뒤 선택을 다시 전송해 주세요.</small></span><button type="button" onClick={() => socketRef.current?.retry()}>지금 다시 연결</button><button type="button" onClick={() => cancelJoin(true)}>홈으로</button></div></div>}
       {decisionFlash && <div className="decision-flash" role="status"><LockKeyhole size={18} /><span><small>COMMAND SEALED</small><b>{decisionFlash.label}</b><em>{decisionFlash.target}</em></span></div>}
       {phaseAlert && alertMeta && (
         <div className={`phase-alert phase-alert-${phaseAlert}`} role="status" aria-live="polite" aria-atomic="true">
@@ -1438,26 +1558,18 @@ export default function GamePage() {
         </div>
       )}
 
-      {ballotReveal && game.phase === "defense" && (
-        <div className="ballot-reveal" role="dialog" aria-modal="true" aria-label="봉인 투표 공개">
-          <div className="ballot-reveal-scene">
-            <button className="ballot-reveal-skip" onClick={() => setBallotReveal(null)} aria-label="투표 공개 연출 건너뛰기"><X size={17} /><span>건너뛰기</span></button>
-            <span>SEALED BALLOT · ROUND {game.round}</span>
-            <h2>도시의 표를 공개합니다</h2>
-            <div className="ballot-stamps">
-              {ballotReveal.entries.slice(0, ballotReveal.visible).map((entry, index) => (
-                <article key={entry.voter_id} className={index === ballotReveal.visible - 1 ? "latest" : ""}>
-                  <em>{String(index + 1).padStart(2, "0")}</em><b>{entry.voter}</b><ChevronRight size={16} /><strong>{entry.target}</strong>
-                </article>
-              ))}
-            </div>
-            <small>{Math.min(ballotReveal.visible, ballotReveal.entries.length)} / {ballotReveal.entries.length} 봉인 해제</small>
-          </div>
-        </div>
-      )}
       <header className="topbar">
-        <div className="mini-brand"><Moon size={18} fill="currentColor" /><span>검은 자정</span><button className="guide-button" onClick={() => { setTutorialStep(0); setTutorialOpen(true); }}><Film size={13} />룰 안내</button><button className="guide-button" onClick={() => setRankingOpen(true)}><Trophy size={13} />랭킹</button><button className="guide-button passport-guide-button" onClick={() => setPassportOpen(true)}><Award size={13} />패스포트</button><button className="guide-button" onClick={() => setSettingsOpen(true)}><Settings size={13} />설정</button></div>
-        <div className="room-pill"><span>ROOM</span><b>{room}</b><button onClick={copyInvite} aria-label="초대 링크 복사">{copied ? <Check size={15} /> : <Clipboard size={15} />}</button><button onClick={() => setInviteOpen(true)} aria-label="친구 초대 열기"><UserPlus size={15} /></button></div>
+        <div className="mini-brand"><Moon size={18} fill="currentColor" /><span>검은 자정</span><button className="guide-button" onClick={() => { setTutorialStep(0); setTutorialOpen(true); }}><Film size={13} />플레이 가이드</button><button className="guide-button" onClick={() => setRankingOpen(true)}><Trophy size={13} />랭킹</button><button className="guide-button passport-guide-button" onClick={() => setPassportOpen(true)}><Award size={13} />패스포트</button><button className="guide-button" onClick={() => setSettingsOpen(true)}><Settings size={13} />설정</button></div>
+        <div className="room-pill">
+          {game.phase === "lobby"
+            ? <><span>방 코드</span><b>{room}</b></>
+            : <b className="phase-clock">{phase[0]}{game.deadline > 0 && ` · ${remaining}초`}</b>}
+          {inviteAllowed && <>
+            <button onClick={copyInvite} aria-label="초대 링크 복사">{copied ? <Check size={15} /> : <Clipboard size={15} />}</button>
+            <button onClick={() => setInviteOpen(true)} aria-label="친구 초대 열기"><UserPlus size={15} /></button>
+          </>}
+          <button onClick={() => cancelJoin(true)} aria-label="방을 나가고 홈으로"><ChevronLeft size={16} />홈</button>
+        </div>
         <div className={`connection ${status}`}><i />{status === "open" ? `${game.players.filter((p) => p.connected).length}명 접속` : "재연결 중"}</div>
       </header>
 
@@ -1470,7 +1582,7 @@ export default function GamePage() {
         <div className="phase-now" aria-live="polite"><i /><b>{PHASE_ALERT_META[game.phase].title}</b><span>{remaining > 0 ? `${remaining}초 남음` : game.phase === "lobby" ? "시작 대기 중" : "진행 중"}</span></div>
         <div className="case-command-center" aria-live="polite">
           <div className="command-now"><span><i /><small>NOW</small></span><b>{phase[0]}</b><em>{remaining > 0 ? `${remaining}초` : game.phase === "lobby" ? "대기" : "진행"}</em></div>
-          <div className="command-objective"><Crosshair size={15} /><span><small>YOUR NEXT MOVE</small><b>{currentDirective}</b></span></div>
+          <div className="command-objective"><Crosshair size={15} /><span>{decision && <strong className="decision-receipt">{decision}</strong>}<b>{currentDirective}</b></span></div>
           <div className="command-next"><small>NEXT</small><b>{nextPhaseLabel}</b></div>
           <button type="button" onClick={focusCurrentObjective}>{objectiveActionLabel}<ChevronRight size={15} /></button>
         </div>
@@ -1484,11 +1596,12 @@ export default function GamePage() {
 
       <div className="game-grid">
         <aside className={`role-panel role-${roleMeta.color}`}>
-          {game.phase === "lobby" ? <><div className="panel-label">SEALED IDENTITY</div><div className="sealed-role"><ShieldQuestion size={36} /><span>CLASSIFIED</span></div><h2>배역 봉인</h2><p>게임이 시작되는 순간 당신만의 역할이 공개됩니다.</p><div className="sealed-notice"><Skull size={14} /><span>이 방의 누군가는 마피아가 됩니다.</span></div></> : <><div className="panel-label">MY SECRET</div><div className={`role-photo avatar-photo avatar-${Math.max(0, game.players.findIndex((player) => player.id === game.me.id)) % 12}`}><span><RoleIcon size={24} /></span></div><h2>{roleMeta.name}</h2><p>{roleMeta.copy}</p><div className="role-dossier"><div><Crosshair size={13} /><span><small>WIN CONDITION</small><b>{roleMeta.goal}</b></span></div><div><Activity size={13} /><span><small>FIELD ABILITY</small><b>{roleMeta.power}</b></span></div><p>{roleMeta.cover}</p></div>{role === "mafia" && <div className="secret-box"><b>마피아 동료</b><span>{game.players.filter((p) => p.mafia && p.id !== game.me.id).map((p) => p.n).join(", ") || "당신 혼자입니다"}</span></div>}{game.me.intel.length > 0 && <div className="secret-box intel"><b>조사 기록</b>{game.me.intel.map((line) => <span key={line}>{line}</span>)}</div>}{game.me.mission && <div className="secret-box mission"><b>이번 판 비밀 미션</b><span>{game.me.mission}</span><em className={game.me.mission_completed ? "completed" : ""}>{game.me.mission_completed ? "MISSION COMPLETE · +10" : "진행 중"}</em></div>}<div className="evidence-board"><div><Search size={14} /><b>나만의 추리 보드</b></div>{game.players.filter((player) => player.id !== game.me.id).slice(0, 8).map((player) => <div className="evidence-row" key={player.id}><span>{player.n}</span><button className={evidence[player.id] === 1 ? "safe active" : "safe"} onClick={() => setEvidence((current) => ({ ...current, [player.id]: current[player.id] === 1 ? 0 : 1 }))}>안전</button><button className={evidence[player.id] === -1 ? "suspect active" : "suspect"} onClick={() => setEvidence((current) => ({ ...current, [player.id]: current[player.id] === -1 ? 0 : -1 }))}>의심</button></div>)}</div>{!game.me.alive && role !== "spectator" && <div className="dead-stamp">사망</div>}</>}
+          {game.phase === "lobby" ? <><div className="panel-label">SEALED IDENTITY</div><div className="sealed-role"><ShieldQuestion size={36} /><span>CLASSIFIED</span></div><h2>배역 봉인</h2><p>게임이 시작되는 순간 당신만의 역할이 공개됩니다.</p><div className="sealed-notice"><Skull size={14} /><span>이 방의 누군가는 마피아가 됩니다.</span></div></> : <><div className="panel-label">MY SECRET</div><div className={`role-photo avatar-photo avatar-${Math.max(0, game.players.findIndex((player) => player.id === game.me.id)) % 12}`}><span><RoleIcon size={24} /></span></div><h2>{roleMeta.name}</h2><p>{roleMeta.copy}</p><div className="role-dossier"><div><Crosshair size={13} /><span><small>WIN CONDITION</small><b>{roleMeta.goal}</b></span></div><div><Activity size={13} /><span><small>FIELD ABILITY</small><b>{roleMeta.power}</b></span></div><p>{roleMeta.cover}</p></div>{role === "mafia" && <div className="secret-box"><b>마피아 동료</b><span>{game.players.filter((p) => p.mafia && p.id !== game.me.id).map((p) => p.n).join(", ") || "당신 혼자입니다"}</span></div>}{game.me.intel.length > 0 && <div className="secret-box intel"><b>나만의 조사 기록</b>{game.me.intel.map((line) => <span key={line}>{line}</span>)}</div>}{game.me.mission && <div className="secret-box mission"><b>이번 판 비밀 미션</b><span>{game.me.mission}</span><em className={game.me.mission_completed ? "completed" : ""}>{game.me.mission_completed ? "MISSION COMPLETE · +10" : "진행 중"}</em></div>}<div className="evidence-board"><div><Search size={14} /><b>나만의 추리 보드</b></div>{game.players.filter((player) => player.id !== game.me.id).map((player) => <div className="evidence-row" key={player.id}><span>{player.n}</span><button aria-pressed={evidence[player.id] === 1} className={evidence[player.id] === 1 ? "safe active" : "safe"} onClick={() => setEvidence((current) => ({ ...current, [player.id]: current[player.id] === 1 ? 0 : 1 }))}>안전</button><button aria-pressed={evidence[player.id] === -1} className={evidence[player.id] === -1 ? "suspect active" : "suspect"} onClick={() => setEvidence((current) => ({ ...current, [player.id]: current[player.id] === -1 ? 0 : -1 }))}>의심</button></div>)}</div>{!game.me.alive && role !== "spectator" && <div className="dead-stamp">사망</div>}</>}
           </aside>
 
         <section className="table-panel">
-          <div className="panel-heading"><div><span>{game.phase === "lobby" ? "SUSPECT FILES" : "THE TABLE"}</span><h2>{game.phase === "lobby" ? "용의자 명단" : "참가자"}</h2></div><div>{game.players.filter((p) => p.alive).length} 생존</div></div>
+          <div className="panel-heading"><div><span>{game.phase === "lobby" ? "SUSPECT FILES" : "THE TABLE"}</span><h2>{game.phase === "lobby" ? "용의자 명단" : "참가자"}</h2></div><div>{game.phase === "lobby" ? `${game.players.length}/${game.max_players}명 참가` : `${aliveCount}명 생존`}</div></div>
+          {game.phase === "gameover" && <MatchReview game={game} />}
           {["dawn", "day", "vote", "defense", "verdict", "gameover"].includes(game.phase) && <CrossExaminationPanel key={`${game.room}:${game.round}`} game={game} connection={status} failure={commandFailure} onCommand={send} />}
           {caseNarrative && activeChapter && <details className="scene-context"><summary><BookOpen size={15} /><span>{game.case_profile.title}</span><small>{activeChapter.label}</small></summary><NarrativeSceneCard game={game} narrative={caseNarrative} chapter={activeChapter} narrativeLine={narrativeLine} /></details>}
           {game.phase === "lobby" && game.lobby_mode === "first" && humanCount === 1 && game.host === game.me.id && <section className="solo-mode-card first-case-card"><div className="solo-mode-icon"><BookOpen size={22} /></div><div><small>FIRST CASE · GUIDED 4-SEAT</small><b>첫 사건 · 4가지 역할로 배우기</b><p>마피아·의사·탐정·시민만 등장합니다. 실제 경기를 하며 역할과 각 단계의 다음 행동을 진행관이 설명합니다.</p></div><button type="button" onClick={() => send({ t: "first_start" })}><Sparkles size={15} />첫 사건 시작</button></section>}
@@ -1532,7 +1645,7 @@ export default function GamePage() {
               <div className="trial-copy">
                 <small>{game.phase === "defense" ? "FINAL DEFENSE IN PROGRESS" : "CITY VERDICT IN PROGRESS"}</small>
                 <h2>{playerLabel(accusedPlayer.id, accusedPlayer.n)}</h2>
-                <p>{game.phase === "defense" ? (isAccused ? "마지막 발언권이 당신에게 주어졌습니다." : "피고의 진술이 끝날 때까지 판결을 보류하세요.") : "처형은 과반이 아니라 석방 표보다 많아야 집행됩니다."}</p>
+                <p>{game.phase === "defense" ? (isAccused ? "마지막 발언권이 당신에게 주어졌습니다." : "피고의 진술이 끝날 때까지 판결을 보류하세요.") : "처형 표가 석방 표보다 많아야 집행합니다. 동률은 석방입니다."}</p>
                 {game.phase === "verdict" && <div className="verdict-meter"><span className="execute" style={{ flex: Math.max(1, game.judgement_counts.execute) }}>처형 {game.judgement_counts.execute}</span><span className="spare" style={{ flex: Math.max(1, game.judgement_counts.spare) }}>석방 {game.judgement_counts.spare}</span></div>}
               </div>
               <Gavel size={30} />
@@ -1549,8 +1662,8 @@ export default function GamePage() {
                   <p className="interrogation-observer">위의 증언 대조실에서 공식 진술을 남길 수 있습니다. 자유 대화도 계속 열려 있습니다.</p>
                 ) : game.me.alive ? (
                   <div className="interrogation-response">
-                    <form onSubmit={submitQuestion}><input value={questionText} onChange={(event) => setQuestionText(event.target.value)} maxLength={100} placeholder={`${currentSpeaker.n}님에게 질문하기`} /><button disabled={!questionText.trim()}><Send size={14} /></button></form>
-                    <div><span>나의 현재 판단</span>{(["trust", "hold", "suspect"] as const).map((stance) => <button key={stance} className={game.me.reads[currentSpeaker.id] === stance ? `active ${stance}` : stance} onClick={() => send({ t: "read", target: currentSpeaker.id, stance })}>{stance === "trust" ? "신뢰" : stance === "hold" ? "보류" : "의심"}</button>)}</div>
+                    <form onSubmit={submitQuestion}><input value={questionText} onChange={(event) => setQuestionText(event.target.value)} maxLength={100} placeholder={`${currentSpeaker.n}님에게 질문하기`} /><button aria-label="질문 보내기" disabled={!questionText.trim()}><Send size={14} /></button></form>
+                    <div><span>나의 현재 판단</span>{(["trust", "hold", "suspect"] as const).map((stance) => <button key={stance} aria-pressed={game.me.reads[currentSpeaker.id] === stance} className={game.me.reads[currentSpeaker.id] === stance ? `active ${stance}` : stance} onClick={() => send({ t: "read", target: currentSpeaker.id, stance })}>{stance === "trust" ? "신뢰" : stance === "hold" ? "보류" : "의심"}</button>)}</div>
                   </div>
                 ) : <div className="interrogation-observer">사망자는 질문과 판단에 참여할 수 없지만 모든 진술을 열람할 수 있습니다.</div>}
               </div>
@@ -1575,10 +1688,10 @@ export default function GamePage() {
             <section className="read-summary-panel"><header><Search size={16} /><span><b>심문 사전 판단 공개</b><small>투표 전까지 비공개였던 신뢰·의심 기록입니다. 다수의 판단이 진실을 보장하지는 않습니다.</small></span></header><div>{game.players.filter((player) => player.alive).map((player) => { const summary = game.read_summary[player.id] ?? { trust: 0, hold: 0, suspect: 0 }; return <article key={player.id}><b>{player.n}</b><span className="trust">신뢰 {summary.trust}</span><span>보류 {summary.hold}</span><span className="suspect">의심 {summary.suspect}</span></article>; })}</div></section>
           )}
           {["vote", "defense", "verdict", "result"].includes(game.phase) && (
-            <section className="ballot-call" aria-live="polite">
-              <header><Vote size={16} /><span><b>공개 투표 호명</b><small>{game.phase === "vote" ? `봉인 완료 ${game.decision_progress.completed}/${game.decision_progress.total}` : "최후 변론에 오른 표의 흐름"}</small></span></header>
-              <div>{game.ballot_feed.length ? game.ballot_feed.map((entry, index) => <article key={entry.voter_id}><em>{String(index + 1).padStart(2, "0")}</em><b>{entry.voter}</b><ChevronRight size={12} /><span>{entry.target}</span></article>) : <p>첫 번째 표가 봉인되기를 기다리고 있습니다.</p>}</div>
-            </section>
+            <details className="ballot-call">
+              <summary>지목 내역 · {game.phase === "vote" ? `제출 ${game.decision_progress.completed}/${game.decision_progress.total}` : `${game.ballot_feed.length}표`}</summary>
+              <div>{game.ballot_feed.length ? game.ballot_feed.map((entry, index) => <article key={entry.voter_id}><em>{String(index + 1).padStart(2, "0")}</em><b>{entry.voter}</b><ChevronRight size={12} /><span>{entry.target}</span></article>) : <p>{game.phase === "vote" ? "지목 투표 집계 중입니다." : "제출된 지목이 없습니다."}</p>}</div>
+            </details>
           )}
           {game.phase === "gameover" && game.moments.length > 0 && (
             <section className="replay-panel"><header><Film size={17} /><span><b>결정적 장면 리플레이</b><small>주장과 판결이 어떻게 승부를 바꿨는지 시간순으로 복기합니다.</small></span></header><div>{game.moments.slice(-8).map((moment, index) => <article key={moment.id}><span>{String(index + 1).padStart(2, "0")}</span><div><small>{moment.kind.toUpperCase()} · DAY {moment.round}</small><p>{moment.text}</p></div></article>)}</div></section>
@@ -1595,34 +1708,32 @@ export default function GamePage() {
             })}
             {game.phase === "lobby" && Array.from({ length: Math.max(0, game.min_players - game.players.length) }).map((_, i) => <div className="empty-seat" key={i}><span>+</span><p>빈자리</p></div>)}
           </div>
-          {game.phase === "lobby" && game.host === game.me.id && game.players.some((player) => player.id !== game.me.id) && <div className="host-roster-tools"><span>HOST CONTROL</span>{game.players.filter((player) => player.id !== game.me.id).map((player) => <button key={player.id} onClick={() => send({ t: "remove_seat", target: player.id })} aria-label={`${player.n} 대기실에서 내보내기`}><X size={11} />{player.n}</button>)}</div>}
+          {game.phase === "lobby" && game.host === game.me.id && game.players.some((player) => player.id !== game.me.id) && <div className="host-roster-tools"><span>대기실에서 내보내기</span>{game.players.filter((player) => player.id !== game.me.id).map((player) => <button key={player.id} onClick={() => send({ t: "remove_seat", target: player.id })} aria-label={`${player.n} 대기실에서 내보내기`}><X size={11} />{player.n}</button>)}</div>}
 
-          {selectedPlayer && ["night", "vote"].includes(game.phase) && <div className={`target-lock ${game.phase === "vote" ? "vote-lock" : ""}`}><div className={`target-lock-photo avatar-photo avatar-${Math.max(0, selectedPlayerIndex) % 12}`} /><Crosshair size={18} /><span><small>{game.phase === "vote" ? "EXECUTION CANDIDATE" : "TARGET LOCKED"}</small><b>{playerLabel(selectedPlayer.id, selectedPlayer.n)}</b><em>{game.phase === "vote" ? "최종 투표 대상" : refinedActionCopy}</em></span><button onClick={() => setSelected(null)} aria-label="선택 대상 해제"><X size={15} /></button></div>}
+          {selectedPlayer && ["night", "vote"].includes(game.phase) && <div className={`target-lock ${game.phase === "vote" ? "vote-lock" : ""}`}><div className={`target-lock-photo avatar-photo avatar-${Math.max(0, selectedPlayerIndex) % 12}`} /><Crosshair size={18} /><span><small>{game.phase === "vote" ? "피고 지목" : "밤 행동 대상"}</small><b>{playerLabel(selectedPlayer.id, selectedPlayer.n)}</b><em>{game.phase === "vote" ? "지목 대상" : refinedActionCopy}</em></span><button onClick={() => setSelected(null)} aria-label="선택 대상 해제"><X size={15} /></button></div>}
           <div className="action-bar">
-            {game.phase === "lobby" && (
+            {inviteAllowed && (
               <>
-                <div><b>{game.players.length}/{game.max_players}명 등록 · 사람 준비 {readyHumans}/{humanCount} · {game.pace === "first" ? "첫 사건 · 목표 약 8–12분" : game.pace === "quick" ? "퀵 약 25분" : "클래식 35분+"}</b><span>{unreadyPlayers.length ? `${unreadyPlayers.map((player) => player.n).slice(0, 3).join(", ")}님의 준비를 기다리는 중입니다.` : game.pace === "first" ? "실제 플레이 시간은 사건 흐름과 선택에 따라 달라집니다." : "역할 배정 준비가 끝났습니다."}</span></div>
-                {game.host === game.me.id && <div className="pace-switch"><button className={game.pace === "quick" ? "active" : ""} onClick={() => send({ t: "pace", pace: "quick" })}><TimerReset size={14} />퀵 · 약 25분</button><button className={game.pace === "classic" ? "active" : ""} onClick={() => send({ t: "pace", pace: "classic" })}>클래식 · 35분+</button></div>}
-                {game.host === game.me.id && <div className="bot-fill-switch"><Bot size={14} /><span>AI 인원</span>{[4, 6, 8].map((target) => <button key={target} className={game.players.length === target ? "active" : ""} onClick={() => send({ t: "fill_bots", target })}>{target}</button>)}</div>}
+                <div><b>현재 {readySeats}명 · 최소 {game.min_players}명 · 사람 준비 {readyHumans}/{humanCount}</b><span>{unreadyPlayers.length ? `${unreadyPlayers.map((player) => player.n).slice(0, 3).join(", ")}님 준비 대기` : lobbyDirective}</span></div>
+                {game.host === game.me.id && <div className="pace-switch"><button aria-pressed={game.pace === "quick"} className={game.pace === "quick" ? "active" : ""} onClick={() => send({ t: "pace", pace: "quick" })}><TimerReset size={14} />퀵</button><button aria-pressed={game.pace === "classic"} className={game.pace === "classic" ? "active" : ""} onClick={() => send({ t: "pace", pace: "classic" })}>클래식</button></div>}
+                {game.host === game.me.id && <div className="bot-fill-switch"><Bot size={14} /><span>AI 포함 총원</span>{[4, 6, 8].map((target) => <button key={target} disabled={target < humanCount} aria-pressed={readySeats === target} className={readySeats === target ? "active" : ""} onClick={() => send({ t: "fill_bots", target })}>{target}</button>)}</div>}
                 <button className="secondary-button" onClick={() => setInviteOpen(true)}><UserPlus size={17} />친구 초대</button>
                 {game.host !== game.me.id && <button className="secondary-button" onClick={() => send({ t: "ready" })}>{me?.ready ? <Check size={17} /> : <ShieldQuestion size={17} />}{me?.ready ? "준비 취소" : "준비하기"}</button>}
-                {game.host === game.me.id && game.lobby_mode === "first" && humanCount === 1 && <button className="secondary-button solo-start-button" onClick={() => send({ t: "first_start" })}><BookOpen size={17} />첫 사건 시작</button>}
-                {game.host === game.me.id && game.lobby_mode === "solo" && humanCount === 1 && <button className="secondary-button solo-start-button" onClick={() => send({ t: "solo_start" })}><Bot size={17} />혼자 사건 시작</button>}
-                {game.host === game.me.id && <button className="primary-button compact start-game-button" disabled={game.players.length < game.min_players || unreadyPlayers.length > 0} onClick={() => send({ t: "start" })}><Skull size={17} /><span>{unreadyPlayers.length ? `${unreadyPlayers.length}명 준비 대기` : "게임 시작"}</span></button>}
+                {game.host === game.me.id && <button className="primary-button compact start-game-button" disabled={readySeats < game.min_players || unreadyPlayers.length > 0} onClick={() => send({ t: "start" })}><Skull size={17} /><span>{unreadyPlayers.length ? `${unreadyPlayers.length}명 준비 대기` : "게임 시작"}</span></button>}
               </>
             )}
             {game.phase === "night" && game.me.alive && ["mafia", "doctor", "detective", "bodyguard"].includes(role) && (
-              <><div><b>{refinedActionCopy}을 선택하세요</b><span>시간 안에는 선택을 바꿀 수 있습니다.</span></div><button className="primary-button compact seal-button" disabled={!selected} onClick={() => commitDecision("action")}><LockKeyhole size={17} />{game.me.action_target ? "명령 변경" : "명령 봉인"}</button></>
+              <><div><b>{refinedActionCopy}을 선택하세요</b><span>마감 전 변경 가능 · 전원 제출 시 조기 종료 가능</span></div><button className="primary-button compact seal-button" disabled={!selected} onClick={() => commitDecision("action")}><LockKeyhole size={17} />{game.me.action_target ? "명령 변경" : "명령 봉인"}</button></>
             )}
-            {game.phase === "night" && (!game.me.alive || role === "citizen") && <div><b>도시가 잠들었습니다</b><span>{game.me.alive ? "아침이 올 때까지 눈을 감고 기다리세요." : "남은 플레이어들의 밤을 지켜보고 있습니다."}</span></div>}
-            {game.phase === "vote" && game.me.alive && <><div><b>변론을 들을 피고를 지목하세요</b><span>투표 완료 {game.decision_progress.completed}/{game.decision_progress.total} · 모두 투표하면 자동 마감됩니다.</span></div><button className={game.me.vote_target === "skip" ? "secondary-button judgement-selected" : "secondary-button"} aria-pressed={game.me.vote_target === "skip"} onClick={commitSkip}>기권</button><button className="danger-button seal-button" disabled={!selected} onClick={() => commitDecision("vote")}><LockKeyhole size={17} />{game.me.vote_target ? "투표 변경" : "투표 봉인"}</button></>}
-            {game.phase === "day" && <div><b>{isCurrentSpeaker ? "당신이 현재 집중 발언자입니다" : `${currentSpeaker?.n ?? "다음 참가자"}님 집중 발언 중`}</b><span>{isCurrentSpeaker ? "모두 들을 수 있습니다. 핵심 주장을 봉인하세요." : "자유롭게 반박하면서 질문과 개인 판단도 따로 기록하세요."}</span></div>}
+            {game.phase === "night" && (!game.me.alive || role === "citizen" || role === "trickster") && <div><b>도시가 잠들었습니다</b><span>{game.me.alive ? "아침이 올 때까지 눈을 감고 기다리세요." : "남은 플레이어들의 밤을 지켜보고 있습니다."}</span></div>}
+            {game.phase === "vote" && game.me.alive && <><div><b>변론을 들을 피고를 지목하세요</b><span>투표 완료 {game.decision_progress.completed}/{game.decision_progress.total} · 마감 전 변경 가능 · 전원 제출 시 조기 종료 가능. 기권과 미제출은 지목 수에서 제외합니다.</span></div><button className={game.me.vote_target === "skip" ? "secondary-button judgement-selected" : "secondary-button"} aria-pressed={game.me.vote_target === "skip"} onClick={commitSkip}>기권</button><button className="danger-button seal-button" disabled={!selected} onClick={() => commitDecision("vote")}><LockKeyhole size={17} />{game.me.vote_target ? "투표 변경" : "투표 봉인"}</button></>}
+            {game.phase === "day" && game.me.alive && <div><b>{isCurrentSpeaker ? "당신이 현재 집중 발언자입니다" : `${currentSpeaker?.n ?? "다음 참가자"}님 집중 발언 중`}</b><span>{isCurrentSpeaker ? "모두 들을 수 있습니다. 핵심 주장을 봉인하세요." : "자유롭게 반박하면서 질문과 개인 판단도 따로 기록하세요."}</span></div>}
             {game.phase === "dawn" && game.me.can_leave_will && <form className="will-form" onSubmit={submitWill}><div><b>마지막 유언 1회</b><span>다음 토론에 남길 마지막 단서를 작성하세요.</span></div><input value={willText} onChange={(event) => setWillText(event.target.value)} maxLength={120} placeholder="마지막으로 시민에게 남길 말" /><button className="danger-button" disabled={!willText.trim()}><Skull size={16} />유언 공개</button></form>}
             {game.phase === "defense" && <div><b>{isAccused ? "당신의 최후 변론" : `${accusedPlayer?.n ?? "피고"}의 최후 변론`}</b><span>{isAccused ? "채팅창에서 마지막 진술을 남기세요." : "지금은 피고만 발언할 수 있습니다."}</span></div>}
-            {game.phase === "verdict" && game.me.alive && !isAccused && <><div><b>도시의 최종 판결</b><span>판결 완료 {game.decision_progress.completed}/{game.decision_progress.total} · 모두 결정하면 자동 집행됩니다.</span></div><button className={game.me.judgement === false ? "secondary-button judgement-selected" : "secondary-button"} aria-pressed={game.me.judgement === false} onClick={() => commitJudgement(false)}><ShieldCheck size={17} />석방</button><button className={game.me.judgement === true ? "danger-button judgement-selected" : "danger-button"} aria-pressed={game.me.judgement === true} onClick={() => commitJudgement(true)}><Gavel size={17} />처형</button></>}
+            {game.phase === "verdict" && game.me.alive && !isAccused && <><div><b>도시의 최종 판결</b><span>판결 완료 {game.decision_progress.completed}/{game.decision_progress.total} · 마감 전 변경 가능 · 전원 제출 시 조기 종료 가능. 미제출 표는 제외합니다.</span></div><button className={game.me.judgement === false ? "secondary-button judgement-selected" : "secondary-button"} aria-pressed={game.me.judgement === false} onClick={() => commitJudgement(false)}><ShieldCheck size={17} />석방</button><button className={game.me.judgement === true ? "danger-button judgement-selected" : "danger-button"} aria-pressed={game.me.judgement === true} onClick={() => commitJudgement(true)}><Gavel size={17} />처형</button></>}
             {game.phase === "verdict" && (!game.me.alive || isAccused) && <div><b>판결 집계 중</b><span>{isAccused ? "도시가 당신의 운명을 결정하고 있습니다." : "생존한 시민의 판결을 기다리고 있습니다."}</span></div>}
             {["reveal", "dawn", "result"].includes(game.phase) && <div><b>{game.story.at(-1)}</b><span>잠시 후 다음 단계로 넘어갑니다.</span></div>}
-            {game.phase === "gameover" && <><div><b>{game.winner === "mafia" ? "마피아 팀 승리" : game.winner === "trickster" ? "광대 단독 승리" : "시민 팀 승리"}</b><span>{getEndingLine(game)}</span></div><button className="secondary-button" onClick={() => setCaseOpen(true)}><BookOpen size={17} />전체 기록</button><button className="secondary-button" onClick={() => createPoster("result")}><Share2 size={17} />사건 리포트</button>{game.host === game.me.id && <button className="primary-button compact" onClick={() => send({ t: "rematch" })}><RotateCcw size={17} />다시 하기</button>}</>}
+            {game.phase === "gameover" && <><div><b>{game.winner === "mafia" ? "마피아 팀 승리" : game.winner === "trickster" ? "광대 단독 승리" : "시민 팀 승리"}</b><span>{getEndingLine(game)}</span></div><button className="secondary-button" onClick={() => setCaseOpen(true)}><BookOpen size={17} />사건 복기</button><button className="secondary-button" onClick={() => createPoster("result")}><Share2 size={17} />리포트 이미지</button><button type="button" className="secondary-button" onClick={() => cancelJoin(true)}>홈으로</button>{game.host === game.me.id && <button className="primary-button compact" onClick={() => send({ t: "rematch" })}><RotateCcw size={17} />같은 멤버로 다시 하기</button>}</>}
           </div>
         </section>
 
@@ -1643,14 +1754,20 @@ export default function GamePage() {
           </div>
           <div className="chat-card">
             <div className={`voice-chat-bar ${voiceConnection.connectedPeers > 0 ? "connected" : ""}`}>
-              <div><Headphones size={16} /><span><b>{voiceChannelName}</b><small data-testid="voice-status" data-connection-state={voiceConnection.state} data-connected-peers={voiceConnection.connectedPeers} role="status" aria-live="polite" aria-label="음성 연결 상태">{voiceChatOn ? voiceConnectionLabel : "마이크 권한을 허용한 참가자끼리 대화"}</small></span></div>
+              <div><Headphones size={16} /><span><b>{voiceChannelName}</b><small data-testid="voice-status" data-connection-state={voiceConnection.state} data-connected-peers={voiceConnection.connectedPeers} role="status" aria-live="polite" aria-label="음성 연결 상태">{voiceChatOn ? `${voicePermissionLabel} · ${voiceConnectionLabel}` : "텍스트만으로도 끝까지 참여할 수 있어요"}</small></span></div>
+              {voiceChatOn && voiceConnection.audiblePeers?.length ? <span className="audible-peers">음성 감지 · {game.players.filter((player) => voiceConnection.audiblePeers?.includes(player.id)).map((player) => player.n).join(", ")}</span> : null}
               <div className="voice-chat-actions">
                 {voiceChatOn && <button onClick={() => setMicMuted((muted) => !muted)} disabled={!voiceCanSpeak || status !== "open"} aria-pressed={!micMuted && voiceCanSpeak && status === "open"} aria-label={micMuted ? "마이크 켜기" : "마이크 끄기"}>{micMuted || !voiceCanSpeak ? <MicOff size={15} /> : <Mic size={15} />}</button>}
                 <button className={voiceChatOn ? "leave" : "join"} onClick={() => void toggleVoiceChat()}>{voiceChatOn ? <><PhoneOff size={14} />나가기</> : <><Mic size={14} />음성 참여</>}</button>
               </div>
               {voiceChatOn && <div className="voice-connection-detail"><small>{voiceConnection.relayConfigured ? "중계 서버 사용 가능" : "직접 연결 모드 · 회사·학교망 등에서는 연결이 제한될 수 있습니다."}</small><div><button data-testid="voice-retry" type="button" disabled={status !== "open"} onClick={() => void voiceRoomRef.current?.retry()}><RotateCcw size={14} />음성 다시 연결</button>{voiceConnection.playbackBlocked && <button data-testid="voice-unlock" type="button" onClick={() => void voiceRoomRef.current?.resumePlayback()}><Volume2 size={14} />음성 재생</button>}</div></div>}
             </div>
-            <div className="chat-title"><div><MessageCircle size={16} /><b>{ghostChannel ? "유령 전용 비밀 대화" : game.phase === "night" && role === "mafia" ? "마피아 비밀 채팅" : game.phase === "day" ? "자유 토론 채널" : "테이블 대화"}</b></div><span>{canChat ? (game.phase === "day" && isCurrentSpeaker ? "집중 발언 중" : "대화 가능") : "침묵 중"}</span></div>
+            {ghostChannel && <button type="button" className="chat-channel" onClick={() => setReadPublic(!readPublic)}>{readingPublic ? "유령 대화로 돌아가기" : "생존자 대화 읽기"}</button>}
+            {blockedPlayers.map((id) => {
+              const name = game.players.find((p) => p.id === id)?.n ?? channelChat.find((msg) => msg.from_id === id)?.from;
+              return name && <button className="chat-channel" key={id} onClick={() => blockPlayer(id, name)}>{name} 차단 해제</button>;
+            })}
+            <div className="chat-title"><div><MessageCircle size={16} /><b>{readingPublic ? "생존자 대화 · 읽기 전용" : ghostChannel ? "유령 전용 비밀 대화" : game.phase === "night" && role === "mafia" ? "마피아 비밀 채팅" : game.phase === "day" ? "자유 토론 채널" : "테이블 대화"}</b></div><span>{canChat ? (game.phase === "day" && isCurrentSpeaker ? "집중 발언 중" : "대화 가능") : "침묵 중"}</span></div>
             <div className="chat-scroll" ref={chatScrollRef} role="log" aria-label="대화 기록" aria-live="off" tabIndex={0} onScroll={(event) => {
               const scroll = event.currentTarget;
               const atBottom = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 48;
@@ -1658,24 +1775,24 @@ export default function GamePage() {
               if (atBottom) { setHasNewChat(false); setSeenChatId(channelChat.at(-1)?.id ?? null); }
             }}>
               {visibleChat.length === 0 && <div className="empty-chat"><MessageCircle size={24} /><b>아직 대화가 없습니다</b><span>{canChat ? "첫 번째 진술을 남겨 보세요." : "대화가 시작되면 이곳에 기록됩니다."}</span></div>}
-              {visibleChat.map((msg) => <div className={`chat-message ${msg.from_id === game.me.id ? "mine" : ""}`} key={msg.id}><header><b>{playerLabel(msg.from_id, msg.from)}</b><time dateTime={new Date(msg.at).toISOString()}>{new Date(msg.at).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", hour12: false })}</time>{msg.from_id && msg.from_id !== game.me.id && <span><button onClick={() => setReportTarget({ id: msg.from_id!, name: msg.from })} aria-label={`${msg.from} 신고`}><Flag size={12} />신고</button><button onClick={() => blockPlayer(msg.from_id!, msg.from)} aria-label={`${msg.from} 차단`}><Ban size={12} />차단</button></span>}</header><p>{msg.text}</p></div>)}
+              {visibleChat.map((msg) => <div className={`chat-message ${msg.from_id === game.me.id ? "mine" : ""}`} key={msg.id}><header><b>{msg.visibility === "mafia" && "비밀 · "}{playerLabel(msg.from_id, msg.from)}</b><time dateTime={new Date(msg.at).toISOString()}>{new Date(msg.at).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", hour12: false })}</time>{msg.from_id && msg.from_id !== game.me.id && <span><button onClick={() => setReportTarget({ id: msg.from_id!, name: msg.from })} aria-label={`${msg.from} 신고`}><Flag size={12} />신고</button><button onClick={() => blockPlayer(msg.from_id!, msg.from)} aria-label={`${msg.from} 차단`}><Ban size={12} />차단</button></span>}</header><p>{msg.text}</p></div>)}
             </div>
             {hasNewChat && <button className="chat-latest" type="button" onClick={showLatestChat}><MessageCircle size={14} />새 대화 {channelUnreadCount > 0 ? `${channelUnreadCount}개 · ` : ""}최신 대화로 이동<ChevronRight size={14} /></button>}
             {canReact && <div className="reaction-dock" aria-label="빠른 리액션">{REACTION_EMOJIS.map((emoji) => <button key={emoji} onClick={() => send({ t: "react", emoji })} aria-label={`${emoji} 리액션 보내기`}>{emoji}</button>)}</div>}
-            <form className="chat-form" onSubmit={submitChat}><label className="sr-only" htmlFor="table-chat-input">{ghostChannel ? "유령 비밀 메시지" : game.phase === "night" && role === "mafia" ? "마피아 비밀 메시지" : "테이블 메시지"}</label><input id="table-chat-input" value={chatText} onChange={(e) => setChatText(e.target.value)} onCompositionStart={() => { chatComposingRef.current = true; }} onCompositionEnd={() => { chatComposingRef.current = false; }} onKeyDown={(event) => { if (event.key === "Enter" && (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || chatComposingRef.current)) event.preventDefault(); }} disabled={!canChat} placeholder={ghostChannel ? "생존자에게 전송되지 않는 유령 대화" : canChat ? (game.phase === "day" ? "발언은 공개 기록으로 남습니다" : "메시지를 입력하세요") : !game.me.alive || role === "spectator" ? "관전 중 · 생존자 대화는 읽기 전용" : "지금은 말할 수 없습니다"} maxLength={160} /><button type="submit" disabled={!canChat || !chatText.trim()} aria-label="메시지 전송"><Send size={18} /></button></form>
+            <form className="chat-form" onSubmit={submitChat}><label className="sr-only" htmlFor="table-chat-input">{readingPublic ? "생존자 대화 · 읽기 전용" : ghostChannel ? "유령 비밀 메시지" : game.phase === "night" && role === "mafia" ? "마피아 비밀 메시지" : "테이블 메시지"}</label><input id="table-chat-input" value={chatText} onChange={(e) => setChatText(e.target.value)} onCompositionStart={() => { chatComposingRef.current = true; }} onCompositionEnd={() => { chatComposingRef.current = false; }} onKeyDown={(event) => { if (event.key === "Enter" && (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || chatComposingRef.current)) event.preventDefault(); }} disabled={!canChat} placeholder={readingPublic ? "읽기 전용" : ghostChannel ? "생존자에게 전송되지 않는 유령 대화" : canChat ? (game.phase === "day" ? "발언은 공개 기록으로 남습니다" : "메시지를 입력하세요") : !game.me.alive || role === "spectator" ? "관전 중 · 생존자 대화는 읽기 전용" : "지금은 말할 수 없습니다"} maxLength={160} /><button type="submit" disabled={!canChat || !chatText.trim()} aria-label="메시지 전송"><Send size={18} /></button></form>
           </div>
         </aside>
       </div>
       <div className={`mobile-command-dock command-${game.phase}`}>
-        <span><small>{PHASE_META[game.phase][0]} · {remaining > 0 ? `${remaining}초 남음` : "CURRENT OBJECTIVE"}</small><b>{selectedPlayer && ["night", "vote"].includes(game.phase) ? `${playerLabel(selectedPlayer.id, selectedPlayer.n)} · ${game.phase === "night" ? refinedActionCopy : "투표 대상"}` : currentDirective}</b>{selectedPlayer && ["night", "vote"].includes(game.phase) && <em className="dock-target-status">{(game.phase === "night" ? game.me.action_target : game.me.vote_target) === selectedPlayer.id ? "서버 접수 확인 · 마감 전 변경 가능" : "대상을 선택했습니다. 봉인 버튼을 눌러 전송하세요."}</em>}</span>
-        {game.phase === "lobby" && game.host === game.me.id && game.lobby_mode === "first" && humanCount === 1 ? <button className="primary solo-dock-button" onClick={() => send({ t: "first_start" })}><BookOpen size={15} />첫 사건 시작</button> : game.phase === "lobby" && game.host === game.me.id && game.lobby_mode === "solo" && humanCount === 1 ? <button className="primary solo-dock-button" onClick={() => send({ t: "solo_start" })}><Bot size={15} />혼자 사건 시작</button> : game.phase === "lobby" && game.host === game.me.id && <button className="primary" disabled={game.players.length >= game.min_players && unreadyPlayers.length > 0} onClick={() => game.players.length < game.min_players ? send({ t: "fill_bots", target: game.min_players }) : send({ t: "start" })}>{game.players.length < game.min_players ? `AI ${game.min_players}명 채우기` : unreadyPlayers.length ? "준비 대기" : "게임 시작"}</button>}
+        <span><small>{PHASE_META[game.phase][0]} · {remaining > 0 ? `${remaining}초 남음` : game.phase === "lobby" ? "대기 중" : "사건 기록"}</small>{decision && <strong className="decision-receipt">{decision}</strong>}<b>{selectedPlayer && ["night", "vote"].includes(game.phase) ? `${playerLabel(selectedPlayer.id, selectedPlayer.n)} · ${game.phase === "night" ? refinedActionCopy : "지목 대상"}` : currentDirective}</b>{selectedPlayer && ["night", "vote"].includes(game.phase) && <em className="dock-target-status">{(game.phase === "night" ? game.me.action_target : game.me.vote_target) === selectedPlayer.id ? "마감 전 변경 가능" : "선택 중 · 봉인을 눌러 제출하세요."}</em>}</span>
+        {game.phase === "lobby" && game.host === game.me.id && game.lobby_mode === "first" && humanCount === 1 ? <button className="primary solo-dock-button" onClick={() => send({ t: "first_start" })}><BookOpen size={15} />첫 사건 시작</button> : game.phase === "lobby" && game.host === game.me.id && game.lobby_mode === "solo" && humanCount === 1 ? <button className="primary solo-dock-button" onClick={() => send({ t: "solo_start" })}><Bot size={15} />혼자 사건 시작</button> : game.phase === "lobby" && game.host === game.me.id && <button className="primary" disabled={readySeats >= game.min_players && unreadyPlayers.length > 0} onClick={() => readySeats < game.min_players ? send({ t: "fill_bots", target: game.min_players }) : send({ t: "start" })}>{readySeats < game.min_players ? `AI ${game.min_players - readySeats}명 추가` : unreadyPlayers.length ? "준비 대기" : "게임 시작"}</button>}
         {game.phase === "lobby" && game.host !== game.me.id && <button className={me?.ready ? "" : "primary"} onClick={() => send({ t: "ready" })}>{me?.ready ? "준비 취소" : "준비하기"}</button>}
-        {game.phase === "night" && game.me.alive && ["mafia", "doctor", "detective", "bodyguard"].includes(role) && <button className="primary" onClick={() => selected ? commitDecision("action") : focusTargets()}>{selected ? "명령 봉인" : "대상 선택"}</button>}
+        {game.phase === "night" && game.me.alive && ["mafia", "doctor", "detective", "bodyguard"].includes(role) && <button className="primary" onClick={() => selected ? commitDecision("action") : focusTargets()}>{!selected ? "대상 선택" : game.me.action_target ? "명령 변경" : "명령 봉인"}</button>}
         {game.phase === "dawn" && <button className="primary" onClick={() => { setInvestigationTool("timeline"); setMobileTab("suspects"); }}>타임라인 복원</button>}
-        {game.phase === "vote" && game.me.alive && <div><button aria-pressed={game.me.vote_target === "skip"} onClick={commitSkip}>기권</button><button className="danger" onClick={() => selected ? commitDecision("vote") : focusTargets()}>{selected ? "표 봉인" : "용의자 선택"}</button></div>}
+        {game.phase === "vote" && game.me.alive && <div><button aria-pressed={game.me.vote_target === "skip"} onClick={commitSkip}>기권</button><button className="danger" onClick={() => selected ? commitDecision("vote") : focusTargets()}>{!selected ? "용의자 선택" : game.me.vote_target ? "투표 변경" : "표 봉인"}</button></div>}
         {game.phase === "day" && <button onClick={focusCurrentObjective}>{!game.me.alive || role === "spectator" ? "기록 열람" : isCurrentSpeaker ? "내 진술 남기기" : "증언 대조"}</button>}
         {game.phase === "defense" && <button onClick={() => setMobileTab("talk")}>{isAccused ? "최후 변론" : "변론 듣기"}</button>}
-        {game.phase === "verdict" && game.me.alive && !isAccused && <div><button onClick={() => commitJudgement(false)}>석방</button><button className="danger" onClick={() => commitJudgement(true)}>처형</button></div>}
+        {game.phase === "verdict" && game.me.alive && !isAccused && <div><button aria-pressed={game.me.judgement === false} onClick={() => commitJudgement(false)}>석방</button><button aria-pressed={game.me.judgement === true} className="danger" onClick={() => commitJudgement(true)}>처형</button></div>}
         {game.phase === "gameover" && <div><button onClick={() => setCaseOpen(true)}>사건 복기</button>{game.host === game.me.id && <button className="primary" onClick={() => send({ t: "rematch" })}>같은 멤버로 다시</button>}</div>}
       </div>
       <nav className="mobile-game-nav" aria-label="모바일 게임 메뉴">
@@ -1685,7 +1802,7 @@ export default function GamePage() {
         <button aria-pressed={mobileTab === "role"} className={mobileTab === "role" ? "active" : ""} onClick={() => { if (mobileTab === "talk") setSeenChatId(channelChat.at(-1)?.id ?? null); setMobileTab("role"); }}><ShieldQuestion size={19} /><span>{!game.me.alive && role !== "mafia" ? "사후 수사" : "내 정보"}</span></button>
       </nav>
       {tutorialOpen && <TutorialModal step={tutorialStep} setStep={setTutorialStep} onClose={closeTutorial} />}
-      {inviteOpen && <InviteModal room={room} online={game.players.filter((player) => player.connected).length} copied={copied} onClose={() => setInviteOpen(false)} onCopy={copyInvite} onShare={shareInvite} onPoster={() => createPoster("invite")} />}
+      {inviteOpen && inviteAllowed && <InviteModal room={room} online={game.players.filter((player) => player.connected).length} copied={copied} failed={inviteError} link={inviteLink()} onClose={() => setInviteOpen(false)} onCopy={copyInvite} onShare={shareInvite} onPoster={() => createPoster("invite")} />}
       {caseOpen && <CaseFileModal game={game} room={room} onClose={() => setCaseOpen(false)} onCopy={copyCaseFile} />}
       {rankingOpen && <RankingModal entries={leaderboard} signedIn={Boolean(identity)} onClose={() => setRankingOpen(false)} />}
       {passportOpen && <PassportModal passport={passport} signedIn={Boolean(identity)} onClose={() => setPassportOpen(false)} />}
@@ -1779,11 +1896,11 @@ function NarrativeRail({ game, narrative, chapter }: { game: GameState; narrativ
   );
 }
 
-function TutorialModal({ step, setStep, onClose }: { step: number; setStep: (step: number) => void; onClose: () => void }) {
+function TutorialModal({ step, setStep, onClose, onStart }: { onStart?: () => void; step: number; setStep: (step: number) => void; onClose: () => void }) {
   const scene = TUTORIAL_SCENES[step];
   const SceneIcon = scene.icon;
   return (
-    <div className="tutorial-backdrop" role="dialog" aria-modal="true" aria-label="게임 규칙 모션 브리핑">
+    <div className="tutorial-backdrop" role="dialog" aria-modal="true" aria-label="플레이 가이드">
       <div className={`tutorial-film scene-${step + 1}`}>
         <div className="tutorial-city" />
         <div className="tutorial-shade" />
@@ -1798,14 +1915,18 @@ function TutorialModal({ step, setStep, onClose }: { step: number; setStep: (ste
           <button aria-label="이전 장면" onClick={() => setStep(Math.max(0, step - 1))} disabled={step === 0}><ChevronLeft size={18} /></button>
           <div aria-label="장면 선택">{TUTORIAL_SCENES.map((_, index) => <button key={index} className={index === step ? "active" : ""} onClick={() => setStep(index)} aria-label={`${index + 1}번째 장면 보기`} aria-current={index === step ? "step" : undefined} />)}</div>
           <span className="sr-only" aria-live="polite" aria-atomic="true">{step + 1} / {TUTORIAL_SCENES.length}번째 장면</span>
-          {step < TUTORIAL_SCENES.length - 1 ? <button aria-label="다음 장면" onClick={() => setStep(step + 1)}><ChevronRight size={18} /></button> : <button className="tutorial-done" onClick={onClose}>안내 닫기</button>}
+          <button aria-label="다음 장면" onClick={() => setStep(step + 1)} disabled={step === TUTORIAL_SCENES.length - 1}><ChevronRight size={18} /></button>
+          <footer style={{visibility: step === TUTORIAL_SCENES.length - 1 ? "visible" : "hidden"}}>
+            <button onClick={onClose}>안내 닫기</button>
+            {onStart && <button onClick={onStart}>첫 사건 시작</button>}
+          </footer>
         </div>
       </div>
     </div>
   );
 }
 
-function InviteModal({ room, online, copied, onClose, onCopy, onShare, onPoster }: { room: string; online: number; copied: boolean; onClose: () => void; onCopy: () => void; onShare: () => void; onPoster: () => void }) {
+function InviteModal({ room, online, copied, failed, link, onClose, onCopy, onShare, onPoster }: { room: string; online: number; copied: boolean; failed: boolean; link: string; onClose: () => void; onCopy: () => void; onShare: () => void; onPoster: () => void }) {
   return (
     <div className="invite-backdrop" role="dialog" aria-modal="true" aria-label="친구 초대">
       <div className="invite-modal">
@@ -1814,7 +1935,8 @@ function InviteModal({ room, online, copied, onClose, onCopy, onShare, onPoster 
         <div className="invite-content">
           <span>ROOM CODE</span>
           <h2>{room}</h2>
-          <p>친구는 설치나 가입 없이 링크를 누르고 이름만 정하면 같은 테이블에 바로 앉습니다.</p>
+            <p role="status">{failed ? "링크를 복사하거나 공유할 수 없습니다. 아래 주소를 선택해 직접 복사하세요." : copied ? "초대 링크를 복사했습니다." : "친구가 링크에서 이름을 입력하고 필수 항목에 동의하면 이 방에 참가합니다."}</p>
+            {failed && <input className="invite-fallback" aria-label="초대 링크" readOnly value={link} onFocus={(event) => event.currentTarget.select()} />}
           <button className="primary-button" onClick={onShare}><Share2 size={17} />휴대폰으로 친구 초대</button>
           <div className="invite-actions"><button onClick={onCopy}>{copied ? <Check size={16} /> : <Clipboard size={16} />}{copied ? "복사 완료" : "초대 링크 복사"}</button><button onClick={onPoster}><Download size={16} />초대장 이미지</button></div>
         </div>
@@ -1829,6 +1951,7 @@ function CaseFileModal({ game, room, onClose, onCopy }: { game: GameState; room:
     <div className="case-backdrop" role="dialog" aria-modal="true" aria-label="전체 사건 기록">
       <section className="case-modal">
         <header><div><span>BLACK MIDNIGHT / ARCHIVE · {narrative.codename}</span><h2>사건 파일</h2><p>ROOM {room} · DAY {game.round || 0} · {game.case_profile.location}</p></div><button onClick={onClose} aria-label="사건 기록 닫기"><X size={19} /></button></header>
+        {game.phase === "gameover" && <MatchReview game={game} />}
         <div className="case-modal-grid">
           <aside><div className="case-seal"><Gavel size={26} /><span>{game.phase === "gameover" ? "CASE CLOSED" : "ACTIVE CASE"}</span></div><div className="case-prologue"><small>PROLOGUE · {game.case_profile.victim}</small><b>{game.case_profile.title}</b><p>{narrative.prologue}</p><em>{narrative.motif}</em></div><h3>용의자 기록</h3>{game.players.map((player, index) => <div className="case-suspect" key={player.id}><div className={`avatar-photo avatar-${index % 12}`} /><span><b>{player.n}</b><small>{game.phase === "gameover" && player.role ? ROLE_META[player.role].name : player.alive ? "생존 · 신원 미상" : "사망 · 신원 미상"}</small></span><em>{player.score} PTS</em></div>)}</aside>
           <article><div className="case-log-title"><span>FORENSIC EVIDENCE</span><b>{game.clues.length} CLUES</b></div>{game.clues.length > 0 && <div className="case-clue-grid">{game.clues.map((clue) => <div key={clue.id}><span>{clue.code}</span><b>{clue.title}</b><p>{clue.detail}</p><small>{clue.outcome}</small></div>)}</div>}{game.theory_board.length > 0 && <><div className="case-log-title theory-file-title"><span>CHAIN OF EVIDENCE</span><b>{game.theory_board.length} HYPOTHESES</b></div><div className="case-theory-grid">{[...game.theory_board].reverse().map((theory) => <div key={theory.id}><header><b>{theory.owner} → {theory.target}</b><em>{theory.status ? `${theory.matched_links ?? 0}/${theory.total_links ?? 3}` : "SEALED"}</em></header><p>{theory.clue_code} · {theory.clue_title}</p><p>{theory.fragment_time} · {theory.fragment_title}</p>{theory.explanation && <small>{theory.explanation}</small>}</div>)}</div></>}<div className="case-log-title timeline-title"><span>INCIDENT TIMELINE</span><b>{game.case_log.length} RECORDS</b></div><div className="case-log-scroll">{game.case_log.length === 0 && <p className="case-empty">아직 기록된 사건이 없습니다.</p>}{game.case_log.map((line, index) => <div key={`${line}-${index}`}><span>{String(index + 1).padStart(2, "0")}</span><p>{line}</p></div>)}</div><button className="secondary-button case-copy" onClick={onCopy}><Clipboard size={16} />전체 사건 기록 복사</button></article>
@@ -1846,7 +1969,9 @@ const LEGAL_COPY: Record<LegalPage, { kicker: string; title: string; intro: stri
   ] },
   privacy: { kicker: "PRIVACY", title: "개인정보 처리 안내", intro: "게임 진행에 필요한 최소한의 정보만 처리합니다.", sections: [
     { title: "처리 정보", body: "닉네임, 익명 플레이어 식별키, 게임 점수, 신고 내용이 처리됩니다. 음성은 WebRTC로 참가자 사이에 실시간 전송되며 서버에 녹음하거나 저장하지 않습니다." },
-    { title: "보관과 삭제", body: "서버 재시작 후 경기 복구를 위해 방 상태·대화·플레이어 식별키를 데이터베이스에 저장합니다. 24시간 활동이 없는 방은 복구 대상에서 제외하며 이후 서버 정리 작업에서 삭제합니다. 서버가 꺼져 있으면 실제 삭제 시점은 늦어질 수 있습니다. 로그인한 플레이어의 점수·XP·완주 결과 요약은 별도로 보관합니다. 차단 목록과 설정은 사용자의 기기에 저장됩니다." },
+    { title: "대화와 복구", body: "재접속을 위해 방 상태·좌석 키·역할·대화·신고를 저장합니다. 공개·마피아 대화는 합계 최근 40건, 사후 수사실은 80건까지 권한에 따라 보여 줍니다." },
+    { title: "보관과 삭제", body: "방은 마지막 저장 후 기본 24시간이 지나면 만료되고 서버 정리 때 삭제됩니다. 서버가 꺼져 있으면 삭제가 늦어질 수 있습니다. 만료 안내용 코드는 이후 최대 1시간 기억합니다." },
+    { title: "회원과 기기 기록", body: "회원 점수·XP·결과 요약은 별도 보관하고 랭킹에 이름과 최고점이 공개될 수 있습니다. 기기에는 이름·방 코드·좌석 키·설정·차단 목록·게스트 전적을 저장합니다." },
     { title: "권한", body: "마이크 권한은 음성 채팅에 참여할 때만 요청합니다. 권한을 거부해도 텍스트 게임은 계속 이용할 수 있습니다." },
   ] },
   community: { kicker: "COMMUNITY SAFETY", title: "커뮤니티 가이드", intro: "거짓말은 역할 안에서만, 존중은 항상 지켜주세요.", sections: [
@@ -1858,31 +1983,31 @@ const LEGAL_COPY: Record<LegalPage, { kicker: string; title: string; intro: stri
 
 function LegalModal({ page, onClose }: { page: LegalPage; onClose: () => void }) {
   const content = LEGAL_COPY[page];
-  return <div className="safety-backdrop" role="dialog" aria-modal="true" aria-label={content.title}><section className="safety-modal"><button className="safety-close" onClick={onClose}><X size={18} /></button><header><FileText size={25} /><small>{content.kicker}</small><h2>{content.title}</h2><p>{content.intro}</p></header><div className="legal-sections">{content.sections.map((section) => <article key={section.title}><b>{section.title}</b><p>{section.body}</p></article>)}</div><button className="primary-button" onClick={onClose}>확인</button></section></div>;
+  return <div className="safety-backdrop" role="dialog" aria-modal="true" aria-label={content.title}><section className="safety-modal"><button className="safety-close" aria-label="닫기" onClick={onClose}><X size={18} /></button><header><FileText size={25} /><small>{content.kicker}</small><h2>{content.title}</h2><p>{content.intro}</p></header><div className="legal-sections">{content.sections.map((section) => <article key={section.title}><b>{section.title}</b><p>{section.body}</p></article>)}</div><button className="primary-button" onClick={onClose}>확인</button></section></div>;
 }
 
 function SettingsModal({ voiceOn, soundOn, onVoice, onSound, onLegal, onClose }: { voiceOn: boolean; soundOn: boolean; onVoice: () => void; onSound: () => void; onLegal: (page: LegalPage) => void; onClose: () => void }) {
-  return <div className="safety-backdrop" role="dialog" aria-modal="true" aria-label="게임 설정"><section className="safety-modal"><button className="safety-close" onClick={onClose}><X size={18} /></button><header><Settings size={25} /><small>OPERATIONS</small><h2>게임 설정</h2><p>몰입도와 접근성, 운영 정책을 한곳에서 관리합니다.</p></header><div className="settings-list"><button onClick={onVoice}><span><Volume2 size={17} /><b>진행 아나운서</b></span><em>{voiceOn ? "켜짐" : "꺼짐"}</em></button><button onClick={onSound}><span><Radio size={17} /><b>게임 효과음</b></span><em>{soundOn ? "켜짐" : "꺼짐"}</em></button><button onClick={() => onLegal("community")}><span><ShieldCheck size={17} /><b>커뮤니티 가이드</b></span><ChevronRight size={15} /></button><button onClick={() => onLegal("privacy")}><span><LockKeyhole size={17} /><b>개인정보 처리 안내</b></span><ChevronRight size={15} /></button><button onClick={() => onLegal("terms")}><span><FileText size={17} /><b>이용약관</b></span><ChevronRight size={15} /></button></div></section></div>;
+  return <div className="safety-backdrop" role="dialog" aria-modal="true" aria-label="게임 설정"><section className="safety-modal"><button className="safety-close" aria-label="닫기" onClick={onClose}><X size={18} /></button><header><Settings size={25} /><small>OPERATIONS</small><h2>게임 설정</h2><p>몰입도와 접근성, 운영 정책을 한곳에서 관리합니다.</p></header><div className="settings-list"><button onClick={onVoice}><span><Volume2 size={17} /><b>진행 아나운서</b></span><em>{voiceOn ? "켜짐" : "꺼짐"}</em></button><button onClick={onSound}><span><Radio size={17} /><b>게임 효과음</b></span><em>{soundOn ? "켜짐" : "꺼짐"}</em></button><button onClick={() => onLegal("community")}><span><ShieldCheck size={17} /><b>커뮤니티 가이드</b></span><ChevronRight size={15} /></button><button onClick={() => onLegal("privacy")}><span><LockKeyhole size={17} /><b>개인정보 처리 안내</b></span><ChevronRight size={15} /></button><button onClick={() => onLegal("terms")}><span><FileText size={17} /><b>이용약관</b></span><ChevronRight size={15} /></button></div></section></div>;
 }
 
 function ReportModal({ target, reason, setReason, onSubmit, onBlock, onClose }: { target: string; reason: string; setReason: (reason: string) => void; onSubmit: (event: FormEvent) => void; onBlock: () => void; onClose: () => void }) {
-  return <div className="safety-backdrop" role="dialog" aria-modal="true" aria-label={`${target} 신고`}><form className="safety-modal report-modal" onSubmit={onSubmit}><button type="button" className="safety-close" onClick={onClose}><X size={18} /></button><header><Flag size={25} /><small>PLAYER SAFETY</small><h2>{target}님 신고</h2><p>신고는 운영 검토 대상으로 접수됩니다. 즉시 보이지 않게 하려면 차단도 함께 사용하세요.</p></header><label>신고 사유<select value={reason} onChange={(event) => setReason(event.target.value)}><option>괴롭힘 또는 혐오 발언</option><option>성적이거나 부적절한 콘텐츠</option><option>개인정보 노출 또는 위협</option><option>스팸 또는 고의적인 게임 방해</option><option>기타 운영 정책 위반</option></select></label><div className="report-actions"><button type="button" className="secondary-button" onClick={onBlock}><Ban size={15} />즉시 차단</button><button className="danger-button"><Flag size={15} />신고 접수</button></div></form></div>;
+  return <div className="safety-backdrop" role="dialog" aria-modal="true" aria-label={`${target} 신고`}><form className="safety-modal report-modal" onSubmit={onSubmit}><button type="button" className="safety-close" aria-label="닫기" onClick={onClose}><X size={18} /></button><header><Flag size={25} /><small>PLAYER SAFETY</small><h2>{target}님 신고</h2><p>신고는 운영 검토 대상으로 접수됩니다. 즉시 보이지 않게 하려면 차단도 함께 사용하세요.</p></header><label>신고 사유<select value={reason} onChange={(event) => setReason(event.target.value)}><option>괴롭힘 또는 혐오 발언</option><option>성적이거나 부적절한 콘텐츠</option><option>개인정보 노출 또는 위협</option><option>스팸 또는 고의적인 게임 방해</option><option>기타 운영 정책 위반</option></select></label><div className="report-actions"><button type="button" className="secondary-button" onClick={onBlock}><Ban size={15} />즉시 차단</button><button className="danger-button"><Flag size={15} />신고 접수</button></div></form></div>;
 }
 
-function RankingModal({ entries, signedIn, onClose }: { entries: LeaderboardEntry[]; signedIn: boolean; onClose: () => void }) {
+function RankingModal({ entries, signedIn, onClose }: { entries: LeaderboardEntry[] | null | undefined; signedIn: boolean; onClose: () => void }) {
   return (
     <div className="ranking-backdrop" role="dialog" aria-modal="true" aria-label="명예의 전당">
       <section className="ranking-modal">
         <button className="ranking-close" onClick={onClose} aria-label="랭킹 닫기"><X size={19} /></button>
-        <header><Trophy size={28} /><span>BLACK MIDNIGHT / SEASON RANKING</span><h2>명예의 전당</h2><p>로그인 플레이어의 최고 사건 점수가 기록됩니다.</p></header>
-        <div className="ranking-list">{entries.length === 0 && <div className="ranking-empty">아직 기록된 요원이 없습니다.<br />첫 번째 사건을 해결해 이름을 남겨보세요.</div>}{entries.slice(0, 10).map((entry, index) => <div className={index < 3 ? `podium rank-${index + 1}` : ""} key={`${entry.name}-${index}`}><b>{String(index + 1).padStart(2, "0")}</b><span><strong>{entry.name}</strong><small>{new Date(entry.updated_at).toLocaleDateString("ko-KR")} 갱신</small></span><em>{entry.best_score} PTS</em></div>)}</div>
-        {!signedIn && <a className="ranking-signin" href={signInHref()}>로그인하고 내 최고 점수 기록하기</a>}
+        <header><Trophy size={28} /><span>BLACK MIDNIGHT / SEASON RANKING</span><h2>명예의 전당</h2><p>로그인한 수사관의 최고 점수 상위 10명을 보여줍니다.</p></header>
+        <div className="ranking-list">{entries === undefined && <p role="status">랭킹을 불러오는 중…</p>}{entries === null && <p role="alert">랭킹을 불러오지 못했습니다. 닫고 다시 열어 주세요.</p>}{entries?.length === 0 && <div className="ranking-empty">아직 기록된 요원이 없습니다.<br />첫 번째 사건을 해결해 이름을 남겨보세요.</div>}{entries?.slice(0, 10).map((entry, index) => <div className={index < 3 ? `podium rank-${index + 1}` : ""} key={`${entry.name}-${index}`}><b>{String(index + 1).padStart(2, "0")}</b><span><strong>{entry.name}</strong><small>{new Date(entry.updated_at).toLocaleDateString("ko-KR")} 갱신</small></span><em>{entry.best_score} PTS</em></div>)}</div>
+        {!signedIn && <a className="ranking-signin" href={signInHref(location.search ? undefined : "/?view=ranking")}>로그인하고 내 최고 점수 기록하기</a>}
       </section>
     </div>
   );
 }
 
-function PassportModal({ passport, signedIn, onClose }: { passport: Passport | null; signedIn: boolean; onClose: () => void }) {
+function PassportModal({ passport, signedIn, onClose }: { passport: Passport | null | undefined; signedIn: boolean; onClose: () => void }) {
   const investigator = passport?.investigator;
   const xpPercent = investigator
     ? Math.min(100, Math.round((investigator.level_xp / Math.max(1, investigator.next_level_xp)) * 100))
@@ -1895,12 +2020,12 @@ function PassportModal({ passport, signedIn, onClose }: { passport: Passport | n
         <button className="passport-close" type="button" onClick={onClose} aria-label="패스포트 닫기"><X size={19} /></button>
         <header className="passport-header">
           <div className="passport-header-icon"><Award size={24} /></div>
-          <div><span>BLACK MIDNIGHT / INVESTIGATOR ID</span><h2>수사관 패스포트</h2><p>사건을 끝낼수록 다음 사건의 문이 열립니다. XP와 배지는 공정한 플레이만으로 쌓입니다.</p></div>
+          <div><span>BLACK MIDNIGHT / INVESTIGATOR ID</span><h2>수사관 패스포트</h2><p>완주한 경기 점수(최대 250)에 승리 50, 장면 복원 67점 이상 20, 소셜 행동 10을 더해 판당 20~300 XP를 받습니다.</p></div>
         </header>
         {!signedIn ? (
-          <div className="passport-gate"><LockKeyhole size={27} /><h3>기록을 봉인하려면 로그인하세요</h3><p>게스트도 모든 사건을 플레이할 수 있지만, 로그인하면 일일 목표·연속 출석·사건 보관소가 다음 기기에서도 이어집니다.</p><a className="primary-button" href={signInHref()}>로그인하고 패스포트 열기 <ChevronRight size={16} /></a></div>
+          <div className="passport-gate"><LockKeyhole size={27} /><h3>기록을 봉인하려면 로그인하세요</h3><p>게스트의 전적은 이 기기에만 남습니다. 로그인한 경기부터 XP·배지·최고 점수와 결과 요약을 계정에 저장합니다.</p><a className="primary-button" href={signInHref(location.search ? undefined : "/?view=passport")}>로그인하고 패스포트 열기 <ChevronRight size={16} /></a></div>
         ) : !passport || !investigator ? (
-          <div className="passport-loading"><Sparkles size={20} />패스포트 기록을 불러오는 중…</div>
+          <div className="passport-loading"><Sparkles size={20} />{passport === null ? "기록 조회에 실패했습니다. 닫고 다시 열어 주세요." : "패스포트 기록을 불러오는 중…"}</div>
         ) : (
           <div className="passport-body">
             <section className="passport-hero">
@@ -2029,10 +2154,10 @@ function AfterlifePanel({ game, onPredict, ghostText, setGhostText, onEcho }: { 
 
 function PlayerCard({ player, index, self, host, accused, selected, selectable, speaking, suspicion, pressureCount, pressureMarkedByMe, canPressure, mark, phase, onSelect, onPressure }: { player: PlayerState; index: number; self: boolean; host: boolean; accused: boolean; selected: boolean; selectable: boolean; speaking: boolean; suspicion: number; pressureCount: number; pressureMarkedByMe: boolean; canPressure: boolean; mark: -1 | 0 | 1; phase: GameState["phase"]; onSelect: () => void; onPressure: () => void }) {
   return (
-    <article className={`player-card ${!player.alive ? "dead" : ""} ${accused ? "accused" : ""} ${selected ? "selected" : ""} ${selectable ? "selectable" : ""} ${speaking ? "speaking" : ""} ${pressureMarkedByMe ? "pressure-marked" : ""}`} onClick={selectable ? onSelect : undefined} role={selectable ? "button" : undefined} tabIndex={selectable ? 0 : undefined} onKeyDown={(event) => { if (selectable && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); onSelect(); } }}>
+    <article className={`player-card ${!player.alive ? "dead" : ""} ${accused ? "accused" : ""} ${selected ? "selected" : ""} ${selectable ? "selectable" : ""} ${speaking ? "speaking" : ""} ${pressureMarkedByMe ? "pressure-marked" : ""}`} onClick={selectable ? onSelect : undefined} aria-pressed={selectable ? selected : undefined} role={selectable ? "button" : undefined} tabIndex={selectable ? 0 : undefined} onKeyDown={(event) => { if (selectable && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); onSelect(); } }}>
       <div className="portrait"><span>{String(index + 1).padStart(2, "0")}</span><b className={`avatar-photo avatar-${index % 12}`} aria-label={`${player.n}의 증거물 토큰`} />{player.connected && <i />}{mark !== 0 && <em className={`intel-mark ${mark === -1 ? "suspect" : "safe"}`}>{mark === -1 ? "의심" : "안전"}</em>}</div>
-      {speaking && <div className="speaker-pulse"><i /><i /><i /><span>발언 중</span></div>}
-      <div className="player-info"><div><strong>{player.n}</strong>{self && <small>나</small>}{host && <small>방장</small>}{player.bot && <small>AI</small>}{player.bot && player.bot_persona && <small className="bot-persona-label">{player.bot_persona}</small>}{player.voice && <Mic className="voice-presence-icon" size={12} />}{player.mafia && <Skull size={13} />}{player.id && phase === "gameover" && player.role && <small>{ROLE_META[player.role].name}</small>}</div><span>{!player.alive ? "사망" : phase === "lobby" ? host ? "시작 권한 보유" : player.ready ? "준비 완료" : "대기 중" : suspicion > 60 ? "집중 수사 대상" : "생존"}</span></div>
+      {speaking && <div className="speaker-pulse"><i /><i /><i /><span>발언 차례</span></div>}
+      <div className="player-info"><div><strong>{player.n}</strong>{self && <small>나</small>}{host && <small>방장</small>}{player.bot && <small>AI</small>}{player.bot && player.bot_persona && <small className="bot-persona-label">{player.bot_persona}</small>}{player.voice && <Mic className="voice-presence-icon" size={12} />}{player.mafia && <Skull size={13} />}{player.id && phase === "gameover" && player.role && <small>{ROLE_META[player.role].name}</small>}</div><span>{!player.bot && (player.connected ? "접속 · " : "연결 끊김 · ")}{!player.alive ? "사망" : phase === "lobby" ? host ? "시작 권한" : player.ready ? "준비 완료" : "대기 중" : suspicion > 60 ? "집중 수사 대상" : "생존"}</span></div>
       {phase !== "lobby" && player.alive && <div className="suspicion-meter" aria-label={`공개 반응 ${suspicion}점, 범인일 확률이 아닙니다`}><i style={{ width: `${suspicion}%` }} /><span>반응 {suspicion}점</span></div>}
       {(pressureCount > 0 || pressureMarkedByMe) && <div className="pressure-count"><Crosshair size={11} />{pressureMarkedByMe ? "내 긴급 지목" : `${pressureCount} 압박`}</div>}
       {canPressure && <button className="pressure-action" type="button" onClick={(event) => { event.stopPropagation(); onPressure(); }}><Crosshair size={12} />긴급 지목</button>}

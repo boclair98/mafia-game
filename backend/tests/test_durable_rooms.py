@@ -417,14 +417,18 @@ def test_active_spectator_capacity_is_bounded_but_known_seats_resume(monkeypatch
             assert resumed.receive_json()["me"]["role"] == "spectator"
 
 
-async def test_spectator_admission_is_rechecked_after_accept_barrier(monkeypatch):
+@pytest.mark.parametrize("phase", ["day", "lobby"])
+async def test_last_seat_is_rechecked_after_accept_barrier(monkeypatch, phase):
     from app.core.config import settings
     from app.routes.ws import game_socket
     manager = RoomManager()
     monkeypatch.setattr("app.routes.ws.rooms", manager)
     monkeypatch.setattr(settings, "max_spectators_per_room", 1)
-    room = manager.get("spectator-race")
-    room.phase = "day"
+    room = manager.get("seat-race")
+    room.phase = phase
+    if phase == "lobby":
+        for index in range(11):
+            room.join(Socket(), f"기존{index}", None, f"occupied-seat-{index}")
     accepted, release, finish, settled = (asyncio.Event() for _ in range(4))
     arrivals = outcomes = 0
 
@@ -454,14 +458,20 @@ async def test_spectator_admission_is_rechecked_after_accept_barrier(monkeypatch
             raise WebSocketDisconnect(code=1000)
 
     sockets = [Barrier(), Barrier()]
-    tasks = [asyncio.create_task(game_socket(socket, room=room.name, nick="관전자", key=f"spectator-race-{index}", join_only=False)) for index, socket in enumerate(sockets)]
+    tasks = [
+        asyncio.create_task(game_socket(
+            socket, room=room.name, nick=f"참가자{index}", key=f"admission-race-{index}",
+            join_only=phase == "lobby", create_only=False, strict=True,
+        ))
+        for index, socket in enumerate(sockets)
+    ]
     try:
         await asyncio.wait_for(accepted.wait(), 2)
         release.set()
         await asyncio.wait_for(settled.wait(), 2)
         assert sum(frame["t"] == "welcome" for socket in sockets for frame in socket.frames) == 1
         assert sum((4004, "room_full") in socket.closes for socket in sockets) == 1
-        assert len(room.players) == 1
+        assert len(room.players) == (12 if phase == "lobby" else 1)
     finally:
         finish.set()
         release.set()
@@ -594,3 +604,150 @@ async def test_clock_checkpoint_does_not_rewrite_inactive_rooms(monkeypatch, ina
     async with room.mutation_lock:
         await room.commit()
     assert len(store.snapshots) == 1
+
+
+async def test_expired_rooms_return_specific_reason_without_resurrecting_data(durable_db):
+    store = RoomStore(session_factory=durable_db)
+    assert await store.acquire()
+    room = case_room()
+    await store.save(encode_room(room), 0)
+    async with durable_db() as session, session.begin():
+        await session.execute(update(RoomCheckpoint).values(
+            expires_at=func.clock_timestamp() - timedelta(seconds=1),
+        ))
+    await store.release()
+    manager = RoomManager()
+    await manager.start_persistence(store)
+    try:
+        assert manager.find(room.name) is None
+        assert manager.missing_reason(room.name) == (4014, "expired")
+        assert manager.missing_reason("never-used") == (4007, "room_not_found")
+        assert not manager.get(room.name).players
+        async with durable_db() as session:
+            assert await session.scalar(select(func.count()).select_from(RoomCheckpoint)) == 0
+    finally:
+        await manager.stop_persistence()
+
+
+async def test_lease_maintenance_prunes_unvisited_checkpoint(durable_db):
+    store = RoomStore(session_factory=durable_db, lease_seconds=5)
+    manager = RoomManager()
+    await manager.start_persistence(store)
+    try:
+        room = case_room()
+        await store.save(encode_room(room), 0)
+        async with durable_db() as session, session.begin():
+            await session.execute(update(RoomCheckpoint).values(
+                expires_at=func.clock_timestamp() - timedelta(seconds=1),
+            ))
+        manager._rooms[room.name] = decode_room(encode_room(room))
+        store.expiries[room.name] = 0
+        async with asyncio.timeout(6):
+            while room.name in manager._rooms:
+                await asyncio.sleep(0.05)
+        assert manager.missing_reason(room.name)[0] == 4014
+        async with durable_db() as session:
+            assert await session.scalar(select(func.count()).select_from(RoomCheckpoint)) == 0
+    finally:
+        await manager.stop_persistence()
+
+
+async def test_stale_save_after_retention_cannot_recreate_private_payload(durable_db):
+    store = RoomStore(session_factory=durable_db)
+    assert await store.acquire()
+    payload = encode_room(case_room())
+    revision = await store.save(payload, 0)
+    async with durable_db() as session, session.begin():
+        await session.execute(update(RoomCheckpoint).values(
+            expires_at=func.clock_timestamp() - timedelta(seconds=1),
+        ))
+    assert await store.prune_expired() == [payload["room"]["name"]]
+    with pytest.raises(RoomRecoveringError):
+        await store.save(payload, revision)
+    assert await store.load_all(10) == []
+    await store.release()
+
+
+async def test_different_score_retry_cannot_change_first_settlement(client, fake_user_id, durable_db):
+    original = CaseResult("BM-TEST", "중복 검사", "party", "mafia", 95, "A", match_id=str(uuid4()))
+    changed = CaseResult("BM-TEST", "중복 검사", "party", "mafia", 185, "A", match_id=original.match_id)
+    for result in (original, changed):
+        await persist_best_score(fake_user_id, "플레이어", result.score, case_result=result)
+    assert (await client.get("/api/leaderboard")).json()[0]["best_score"] == original.score
+    passport = await client.get("/api/passport", headers={"X-Coders-User": str(fake_user_id)})
+    assert passport.json()["investigator"]["xp"] == original.xp_earned
+    assert passport.json()["investigator"]["cases_played"] == 1
+
+
+async def test_pending_result_survives_empty_rematch_lobby_and_retries_on_recovery(
+    monkeypatch, durable_db,
+):
+    async def unavailable(*args, **kwargs):
+        raise OSError("temporary failure")
+
+    monkeypatch.setattr("app.routes.leaderboard.persist_best_score", unavailable)
+    manager = RoomManager()
+    await manager.start_persistence(RoomStore(session_factory=durable_db))
+    room = manager.get("settlement-retry")
+    try:
+        async with room.mutation_lock:
+            player, _ = room.join(Socket(), "테스트", uuid4(), "pending-recovery-key")
+            assert room.first_start(player.id) is None
+            room._finish("mafia")
+            await room.commit()
+        await room._score_task
+        async with room.mutation_lock:
+            assert room.rematch(player.id) is None
+            assert room.leave(player.id)
+            room._release_lobby_seats()
+            await room.commit()
+        manager.sweep(room.name)
+        assert not room.players and room._pending_score_results
+        assert manager.find(room.name) is room
+    finally:
+        await manager.stop_persistence()
+
+    delivered = []
+
+    async def confirm(*args, case_result=None, **kwargs):
+        delivered.append(case_result.match_id)
+
+    monkeypatch.setattr("app.routes.leaderboard.persist_best_score", confirm)
+    restored = RoomManager()
+    await restored.start_persistence(RoomStore(session_factory=durable_db))
+    try:
+        async with asyncio.timeout(5):
+            while restored.find(room.name) is not None:
+                await asyncio.sleep(0.05)
+        assert delivered == [room.match_id]
+    finally:
+        await restored.stop_persistence()
+
+async def test_first_broadcast_failure_skips_receive_on_detached_transport(monkeypatch):
+    from app.routes.ws import game_socket
+
+    manager = RoomManager()
+    monkeypatch.setattr("app.routes.ws.rooms", manager)
+
+    class Disconnected(Socket):
+        headers = {}
+
+        async def accept(self):
+            pass
+
+        async def send_text(self, text):
+            if json.loads(text)["t"] == "state":
+                raise WebSocketDisconnect(code=1006)
+            await super().send_text(text)
+
+        async def receive_text(self):
+            pytest.fail("tried reading after the broadcast detached the socket")
+
+    socket = Disconnected()
+    await game_socket(
+        socket, room="detached", nick="검사관", key="detached-seat-key",
+        strict=True, join_only=False, create_only=True,
+    )
+    assert socket.frames[0]["t"] == "welcome"
+    room = manager.find("detached")
+    assert not room.connected_players and room.host_id is None

@@ -1,12 +1,12 @@
 "use client";
 
-import { ArrowDown, ArrowUpRight, Award, BookOpen, Bot, ChevronRight, Fingerprint, Gavel, Headphones, Moon, Search, Settings, ShieldQuestion, Users } from "lucide-react";
+import { ArrowDown, ArrowUpRight, Award, BookOpen, Bot, Link2, ShieldCheck, ChevronRight, Fingerprint, Gavel, Headphones, Moon, Search, Settings, ShieldQuestion, Users } from "lucide-react";
 import { memo, useState } from "react";
 import "./midnight-landing.css";
 
 type Props = {
   players: number | null;
-  invited: boolean;
+  statusFailed: boolean;
   onPlay: (mode: "party" | "solo" | "first") => void;
   onJoin: () => void;
   onGuide: () => void;
@@ -16,51 +16,42 @@ type Props = {
 };
 
 const roles = [
-  { name: "마피아", label: "거짓말로 살아남는 자", side: "MAFIA", face: 2, icon: Moon, text: "밤에는 한 사람을 습격하고, 낮에는 가장 믿을 만한 시민이 되세요.", goal: "마피아 수가 시민 수와 같아질 때까지 생존" },
-  { name: "탐정", label: "침묵 속에서 진실을 찾는 자", side: "CITIZEN", face: 5, icon: Search, text: "매일 밤 한 사람의 정체를 조사합니다. 진실을 언제 공개할지는 당신의 선택입니다.", goal: "조사 결과와 토론으로 마피아 전원 검거" },
+  { name: "마피아", label: "거짓말로 살아남는 자", side: "MAFIA", face: 2, icon: Moon, text: "밤에는 한 사람을 습격하고, 낮에는 가장 믿을 만한 시민이 되세요.", goal: "살아 있는 마피아가 나머지 생존자 수 이상이 되기" },
+  { name: "탐정", label: "침묵 속에서 진실을 찾는 자", side: "CITIZEN", face: 5, icon: Search, text: "매일 밤 한 사람이 마피아인지 확인합니다. 진실을 언제 공개할지는 당신의 선택입니다.", goal: "조사 결과와 토론으로 마피아 전원 검거" },
   { name: "의사", label: "어둠 속에서 누군가를 지키는 자", side: "CITIZEN", face: 7, icon: Headphones, text: "매일 밤 한 사람을 치료합니다. 당신의 선택이 다음 날의 증언을 살릴 수 있습니다.", goal: "시민을 보호하며 마피아 전원 검거" },
-  { name: "광대", label: "의심받기를 원하는 자", side: "NEUTRAL", face: 10, icon: ShieldQuestion, text: "처형당하는 순간 단독 승리합니다. 의심을 사되, 밤의 표적이 되어서는 안 됩니다.", goal: "시민의 최종 판결로 자신이 처형되기" },
+  { name: "광대", label: "의심받기를 원하는 자", side: "NEUTRAL", face: 10, icon: ShieldQuestion, text: "6인 이상에서 등장합니다. 처형당하는 순간 단독 승리합니다. 의심을 사되, 밤의 표적이 되어서는 안 됩니다.", goal: "시민의 최종 판결로 자신이 처형되기" },
+  { name: "경호원", label: "대신 희생하는 자", side: "CITIZEN", face: 4, icon: ShieldCheck, text: "9인 이상에서 등장합니다. 밤에 다른 한 사람을 경호하고, 그 사람이 습격당하면 대신 희생됩니다.", goal: "마피아 전원 검거" },
+  { name: "시민", label: "증언의 모순을 찾는 자", side: "CITIZEN", face: 3, icon: Users, text: "밤에는 단서를 기다리고 낮에는 진술을 비교하세요. 의심스러운 사람을 지목하고 판결에 참여합니다.", goal: "마피아 전원 검거" },
 ] as const;
 
-export default memo(function MidnightLanding({ players, invited, onPlay, onJoin, onGuide, onRanking, onPassport, onSettings }: Props) {
+export default memo(function MidnightLanding({ players, statusFailed, onPlay, onJoin, onGuide, onRanking, onPassport, onSettings }: Props) {
   const [selectedRole, setSelectedRole] = useState(0);
   const role = roles[selectedRole];
   const RoleIcon = role.icon;
   return <div className="midnight-home">
     <header className="midnight-nav">
       <a className="midnight-brand" href="#"><Fingerprint size={29} strokeWidth={1.2} /><span><b>검은 자정</b><small>BLACK MIDNIGHT</small></span></a>
-      <nav aria-label="게임 안내"><a href="#case-world">게임 소개</a><button onClick={onGuide}>플레이 가이드</button><button onClick={onRanking}>명예의 전당</button></nav>
-      <div className="midnight-nav-end"><span className="midnight-live"><i />{players === null ? "연결 확인 중" : `${players}명 수사 중`}</span><button className="midnight-icon" onClick={onPassport} aria-label="수사관 패스포트"><Award size={19} /></button><button className="midnight-icon" onClick={onSettings} aria-label="설정과 운영 정책"><Settings size={19} /></button></div>
+      <nav aria-label="게임 안내"><a href="#case-world">게임 소개</a><button onClick={onRanking}>명예의 전당</button></nav>
+      <div className="midnight-nav-end"><span className="midnight-live" role="status"><i />{statusFailed ? "인원 조회 실패" : players === null ? "인원 확인 중" : `${players}명 접속`}</span><button className="midnight-icon" onClick={onPassport} aria-label="수사관 패스포트"><Award size={19} /></button><button className="midnight-icon" onClick={onSettings} aria-label="설정과 운영 정책"><Settings size={19} /></button></div>
     </header>
 
     <section className="midnight-hero" aria-labelledby="midnight-title">
       <picture className="midnight-scene"><source media="(max-width: 600px)" srcSet="/case-room-mobile.webp" /><img src="/case-room-wide.webp" alt="빗소리가 들리는 저택, 증거가 흩어진 수사실" fetchPriority="high" /></picture>
       <div className="midnight-hero-shade" aria-hidden="true" />
       <div className="midnight-hero-content">
-        <div className="midnight-eyebrow"><span /> REALTIME SOCIAL DEDUCTION</div>
-        <h1 id="midnight-title">이 방 안에,<br /> <em>범인이 있다.</em></h1>
-        <p className="midnight-hero-copy">같은 밤. 다른 진실.<br />단서를 읽고, 진술을 의심하고, 당신의 한 표로<br className="desktop-break" /> 사건의 결말을 바꾸세요.</p>
-        <div className="midnight-hero-actions"><button className="midnight-primary" onClick={() => onPlay(invited ? "party" : "first")}><Fingerprint size={20} />{invited ? "초대받은 사건에 합류" : "첫 사건 시작하기"}<ArrowUpRight size={20} /></button><button className="midnight-guide" onClick={onGuide}><BookOpen size={17} />룰 미리보기</button></div>
-        {!invited && <div className="midnight-entry-shortcuts" role="group" aria-label="다른 플레이 방식">
-          <span>다른 플레이 방식</span>
-          <button type="button" onClick={() => onPlay("party")}>친구와 플레이</button>
-          <button type="button" onClick={() => onPlay("solo")}>혼자 수사</button>
-          <button type="button" onClick={onJoin}>초대 코드 입력</button>
-        </div>}
-        <p className="midnight-hero-note">{invited ? "초대 링크의 방 코드로 이어집니다" : "처음이라면 AI 3명과 함께 · 실제 규칙을 배우는 짧은 경기"}</p>
-        <div className="midnight-facts"><span><Users size={15} />4–12인</span><span><Headphones size={15} />음성·텍스트 토론</span><span><span className="fact-dot" />설치 없이 플레이</span></div>
+        <div className="midnight-eyebrow"><span /> 실시간 마피아 게임</div>
+        <h1 id="midnight-title">이 방 안에,<br /><em>범인이 있다.</em></h1>
+        <p className="midnight-hero-copy">밤의 단서와 낮의 증언을 맞춰 보세요.<br />누구를 살릴지는 당신의 한 표에 달렸습니다.</p>
+        <div className="case-paths" role="group" aria-label="플레이 방식">
+          <button onClick={() => onPlay("first")}><Fingerprint /><span>첫 사건 시작<small>AI 3명 · 단계별 안내</small></span></button>
+          <button onClick={() => onPlay("solo")}><Bot /><span>혼자 수사<small>AI 7명 · 한 판</small></span></button>
+          <button onClick={() => onPlay("party")}><Users /><span>친구 방 만들기<small>4~12인 · 링크 초대</small></span></button>
+          <button onClick={onJoin}><Link2 /><span>코드로 참가<small>초대받은 친구</small></span></button>
+        </div>
+        <button className="midnight-guide" onClick={onGuide}><BookOpen size={18} />플레이 가이드</button>
       </div>
       <div className="midnight-scene-label"><span>BLACK MIDNIGHT / CRIME SCENE</span><b>아무도 이 방을 떠날 수 없다.</b><i /></div>
-      <a className="midnight-scroll" href="#case-world"><ArrowDown size={15} />사건 파일 열기</a>
-    </section>
-
-    <section className="midnight-modes" aria-label="플레이 모드 선택">
-      <div className="midnight-mode-heading"><span>CHOOSE YOUR CASE</span><h2>오늘 밤, 어떻게 시작할까요?</h2><button onClick={onJoin}>방 코드로 참가<ChevronRight size={16} /></button></div>
-      <div className="midnight-mode-grid">
-        <button className="midnight-mode" onClick={() => onPlay("party")}><span className="mode-icon"><Users size={24} strokeWidth={1.5} /></span><span className="mode-top">함께하는 심리전 <i>4–12인</i></span><b>친구와 사건 시작</b><p>링크 하나로 초대하세요.<br />가장 가까운 사람이 범인일지도.</p><span className="mode-link">새 방 만들기<ArrowUpRight size={17} /></span></button>
-        <button className="midnight-mode" onClick={() => onPlay("solo")}><span className="mode-icon"><Bot size={24} strokeWidth={1.5} /></span><span className="mode-top">나만의 추리 시간 <i>AI 7명</i></span><b>혼자 수사</b><p>서로 다른 성향의 AI 용의자들.<br />그들의 알리바이를 파헤치세요.</p><span className="mode-link">수사 시작하기<ArrowUpRight size={17} /></span></button>
-        <button className="midnight-mode first-mode" onClick={() => onPlay("first")}><span className="mode-icon"><BookOpen size={24} strokeWidth={1.5} /></span><span className="mode-top">처음이라면 여기서 <i>입문 추천</i></span><b>첫 번째 사건</b><p>AI 3명과 실제 규칙으로 플레이.<br />역할과 단계별로 진행관이 안내합니다.</p><span className="mode-link">첫 사건 열기<ArrowUpRight size={17} /></span></button>
-      </div>
+      <a className="midnight-scroll" href="#case-world"><ArrowDown size={15} />게임 소개</a>
     </section>
 
     <section className="midnight-file" id="case-world">
@@ -74,10 +65,10 @@ export default memo(function MidnightLanding({ players, invited, onPlay, onJoin,
     </section>
 
     <section className="midnight-roles">
-      <div className="midnight-section-heading"><span>TRUST IS A DANGEROUS THING</span><h2>당신은 누구의 편입니까?</h2><p>역할은 비밀입니다. 승리의 방법은 서로 다릅니다.</p></div>
-      <div className="midnight-role-layout"><div className="midnight-role-list" role="group" aria-label="역할 안내">{roles.map((item, i) => <button key={item.name} onClick={() => setSelectedRole(i)} aria-pressed={selectedRole === i} className={selectedRole === i ? "active" : ""}><span className={`avatar-photo avatar-${item.face}`} /><span><small>{item.side}</small><b>{item.name}</b></span><ChevronRight size={17} /></button>)}</div><article className="midnight-role-detail"><span className="role-detail-kicker"><RoleIcon size={17} />봉인된 역할 파일</span><h3>{role.name}<small>{role.label}</small></h3><p>{role.text}</p><div><span>승리 조건</span><b>{role.goal}</b></div><span className="role-private"><Fingerprint size={16} />나의 역할과 개인 조사 결과는 나에게만 공개됩니다.</span></article></div>
+      <div className="midnight-section-heading"><span>TRUST IS A DANGEROUS THING</span><h2>당신은 누구의 편입니까?</h2><p>전체 역할 6종 · 첫 사건은 마피아, 탐정, 의사, 시민이 한 명씩 맡습니다.<br />일반 경기에서는 6인부터 광대, 7인부터 두 번째 마피아, 9인부터 경호원이 등장합니다.</p></div>
+      <div className="midnight-role-layout"><div className="midnight-role-list" role="group" aria-label="역할 안내">{roles.map((item, i) => <button key={item.name} onClick={() => setSelectedRole(i)} aria-pressed={selectedRole === i} className={selectedRole === i ? "active" : ""}><span className={`avatar-photo avatar-${item.face}`} /><span><small>{item.side}</small><b>{item.name}</b></span><ChevronRight size={17} /></button>)}</div><article className="midnight-role-detail"><span className="role-detail-kicker"><RoleIcon size={17} />봉인된 역할 파일</span><h3>{role.name}<small>{role.label}</small></h3><p>{role.text}</p><div><span>승리 조건</span><b>{role.goal}</b></div><span className="role-private"><Fingerprint size={16} />경기 중 조사 결과는 본인만 확인합니다. 마피아끼리는 팀을 압니다.</span><button className="midnight-primary" onClick={() => onPlay("first")}>첫 사건 시작<ArrowUpRight size={17} /></button></article></div>
     </section>
 
-    <footer className="midnight-footer"><div><Fingerprint size={24} /><span>검은 자정<small>BLACK MIDNIGHT</small></span></div><p>누군가는 진실을. 누군가는 완벽한 거짓말을.</p><button onClick={onPassport}>수사관 패스포트<ArrowUpRight size={16} /></button><button onClick={onSettings}>설정·운영 정책</button></footer>
+    <footer className="midnight-footer"><div><Fingerprint size={24} /><span>검은 자정<small>BLACK MIDNIGHT</small></span></div><p>누군가는 진실을. 누군가는 완벽한 거짓말을.</p><button onClick={onPassport}>수사관 패스포트<ArrowUpRight size={16} /></button><button onClick={onRanking}>명예의 전당</button><button onClick={onSettings}>설정·운영 정책</button></footer>
   </div>;
 });

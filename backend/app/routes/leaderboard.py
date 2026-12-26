@@ -75,10 +75,9 @@ async def persist_best_score(
     *,
     case_result: CaseResult | None = None,
 ) -> None:
-    """Upsert the player's best score at session end.
+    """Upsert the player's best score when the case is settled.
 
-    Called from the WebSocket disconnect path (routes/ws.py), which runs
-    outside any request-scoped dependency — so this opens its own
+    The frozen result worker runs outside the request scope and opens its own
     session instead of taking a Depends(get_session) one.
 
     GREATEST() (not plain assignment) so two concurrent sessions ending
@@ -88,6 +87,11 @@ async def persist_best_score(
     async with AsyncSessionLocal() as session:
         async with session.begin():
             user = await upsert_local_user(session, coders_id, platform_name)
+            if case_result is not None:
+                # A duplicate match must not rewrite the leaderboard, even
+                # if a retry accidentally carries a different score.
+                profile = await record_case_result(session, user, case_result)
+                score = profile.best_score
             await session.execute(
                 pg_insert(Score)
                 .values(user_id=user.id, best_score=score)
@@ -97,10 +101,9 @@ async def persist_best_score(
                         "best_score": func.greatest(Score.best_score, score),
                         "updated_at": func.now(),
                     },
+                    where=Score.best_score < score,
                 )
             )
-            if case_result is not None:
-                await record_case_result(session, user, case_result)
 
     # A finished match should be visible quickly, while reads between matches
     # are served from the short TTL cache instead of opening a DB connection.

@@ -19,8 +19,9 @@ async function dismissPhase(page: Page) {
 
 async function joinFirstCase(page: Page, room: string) {
   await page.goto("/");
-  await page.getByRole("button", { name: "첫 사건 시작하기", exact: true }).click();
+  await page.locator(".case-paths").getByRole("button", { name: /첫 사건 시작/ }).click();
   await page.getByPlaceholder("게임에서 불릴 이름").fill("기록검사관");
+  await page.locator(".entry-panel summary").click();
   await page.locator(".room-field input").fill(room);
   await page.locator(".terms-check input").check();
   await page.locator(".join-enter-button").click();
@@ -37,41 +38,41 @@ for (const viewport of [{ width: 360, height: 800 }, { width: 390, height: 844 }
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto("/");
-    await expect(page.getByRole("button", { name: "첫 사건 시작하기", exact: true })).toBeVisible();
+    await expect(page.locator(".case-paths").getByRole("button", { name: /첫 사건 시작/ })).toBeVisible();
     await page.evaluate(() => document.fonts.ready);
     expect(await page.evaluate(() => document.fonts.check('15px "Pretendard"'))).toBe(true);
     await expectNoOverflow(page);
     if (viewport.width >= 1200) {
-      const roomEntry = await page.getByRole("button", { name: "방 코드로 참가" }).boundingBox();
+      const roomEntry = await page.getByRole("button", { name: "코드로 참가" }).boundingBox();
       expect(roomEntry).not.toBeNull();
       expect(roomEntry!.x + roomEntry!.width).toBeLessThan(viewport.width - 170);
     }
-    await page.getByRole("button", { name: "첫 사건 시작하기", exact: true }).click();
-    await expect(page.locator(".join-mode-picker button.first")).toHaveAttribute("aria-pressed", "true");
-    await expect(page.locator("#join-room-help")).toContainText("첫 사건을 만들기 위한 코드");
+    await page.locator(".case-paths").getByRole("button", { name: /첫 사건 시작/ }).click();
+    await expect(page.getByRole("dialog", {name:"첫 사건 시작"})).toBeVisible();
+    await expect(page.locator("#join-room-help")).toContainText("개인 방을 구분");
     await expect(page.locator("#landing-nick")).toBeFocused();
     await page.keyboard.press("Tab");
     await page.keyboard.press("Shift+Tab");
     await expect(page.locator("#landing-nick")).toBeFocused();
-    await page.locator(".join-card button").first().focus();
+    await page.locator(".entry-panel button").first().focus();
     await page.keyboard.press("Shift+Tab");
-    expect(await page.locator(".join-card").evaluate((element) => element.contains(document.activeElement))).toBe(true);
+    expect(await page.locator(".entry-panel").evaluate((element) => element.contains(document.activeElement))).toBe(true);
     await page.keyboard.press("Tab");
-    await expect(page.locator(".join-card button").first()).toBeFocused();
+    await expect(page.locator(".entry-panel button").first()).toBeFocused();
     await page.getByRole("button", { name: "개인정보", exact: true }).click();
     await expect(page.getByRole("dialog", { name: "개인정보 처리 안내" })).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(page.getByRole("dialog", { name: "개인정보 처리 안내" })).not.toBeVisible();
-    await expect(page.locator(".join-card")).toBeVisible();
+    await expect(page.locator(".entry-panel")).toBeVisible();
     await expect(page.getByRole("button", { name: "개인정보", exact: true })).toBeFocused();
     await page.keyboard.press("Escape");
-    await expect(page.locator(".join-card")).not.toBeVisible();
-    await expect(page.getByRole("button", { name: "첫 사건 시작하기", exact: true })).toBeFocused();
+    await expect(page.locator(".entry-panel")).not.toBeVisible();
+    await expect(page.locator(".case-paths").getByRole("button", { name: /첫 사건 시작/ })).toBeFocused();
     for (const key of ["Space", "Enter"]) {
       await page.keyboard.press(key);
       await expect(page.locator("#landing-nick")).toBeFocused();
       await page.keyboard.press("Escape");
-      await expect(page.locator(".join-card")).not.toBeVisible();
+      await expect(page.locator(".entry-panel")).not.toBeVisible();
     }
     for (const colorScheme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
@@ -87,11 +88,11 @@ for (const viewport of [{ width: 360, height: 800 }, { width: 390, height: 844 }
   test(`mobile home entry paths remain touchable above the fixed utility zone ${viewport.width}px`, async ({ page }) => {
     await page.setViewportSize(viewport);
     await page.goto("/");
-    const primary = page.getByRole("button", { name: "첫 사건 시작하기", exact: true });
-    const shortcuts = page.getByRole("group", { name: "다른 플레이 방식" });
+    const primary = page.locator(".case-paths").getByRole("button", { name: /첫 사건 시작/ });
+    const shortcuts = page.getByRole("group", { name: "플레이 방식" });
     await expect(primary).toBeVisible();
     await expect(shortcuts).toBeVisible();
-    await expect(shortcuts.getByRole("button")).toHaveCount(3);
+    await expect(shortcuts.getByRole("button")).toHaveCount(4);
     await expectNoOverflow(page);
 
     const primaryBox = await primary.boundingBox();
@@ -104,8 +105,8 @@ for (const viewport of [{ width: 360, height: 800 }, { width: 390, height: 844 }
       expect((box?.y ?? viewport.height) + (box?.height ?? 0)).toBeLessThan(viewport.height - 72);
     }
 
-    await shortcuts.getByRole("button", { name: "혼자 수사", exact: true }).click();
-    await expect(page.locator(".join-mode-picker button.solo")).toHaveAttribute("aria-pressed", "true");
+    await shortcuts.getByRole("button", { name: /혼자 수사/ }).click();
+    await expect(page.getByRole("dialog", {name:"혼자 수사"})).toBeVisible();
     await page.keyboard.press("Escape");
     await page.evaluate(() => window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" }));
     const footerAction = page.getByRole("button", { name: "설정·운영 정책", exact: true });
@@ -119,7 +120,7 @@ for (const viewport of [{ width: 360, height: 800 }, { width: 390, height: 844 }
 test("rule preview waits for the player and supports manual steps on mobile", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/");
-  await page.getByRole("button", { name: "룰 미리보기" }).click();
+  await page.getByRole("button", { name: "플레이 가이드" }).click();
   const title = page.locator(".tutorial-copy h2");
   await expect(title).toHaveText("밤에는 역할이 움직입니다");
   await page.waitForTimeout(7000);
@@ -130,8 +131,10 @@ test("rule preview waits for the player and supports manual steps on mobile", as
   await expect(title).toHaveText("단서는 범인을 포함합니다");
   await expect(controls.getByText("2 / 5번째 장면")).toHaveClass(/sr-only/);
   await controls.getByRole("button", { name: "5번째 장면 보기" }).click();
-  await expect(title).toHaveText("모든 거짓말은 사건 파일에 남습니다");
+  await expect(title).toHaveText("판결의 근거를 다시 보세요");
   await expect(controls.getByRole("button", { name: "이전 장면" })).toBeVisible();
+  await expect(controls.getByRole("button", { name: "5번째 장면 보기" })).toBeVisible();
+  await expect(controls.getByRole("button", { name: "첫 사건 시작" })).toBeVisible();
   await expect(controls.getByRole("button", { name: "안내 닫기" })).toBeVisible();
   expect(await controls.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
   await page.screenshot({ path: "test-results/rule-preview-final-mobile.png" });
@@ -240,12 +243,12 @@ test("actual first case: finalized night -> cited question -> bot reply -> respo
 
 test("missing invite is an error with a recovery action", async ({ page }) => {
   await page.goto(`/?room=missing-e2e-${Date.now().toString(36)}`);
-  await page.getByRole("button", { name: "초대받은 사건에 합류", exact: true }).click();
+
   await page.getByPlaceholder("게임에서 불릴 이름").fill("복구검사관");
   await page.locator(".terms-check input").check();
   await page.locator(".join-enter-button").click();
   await expect(page.getByText("이 코드를 사용하는 방이 없습니다. 초대 코드나 링크를 확인해 주세요.", { exact: true })).toBeVisible({ timeout: 20_000 });
-  await expect(page.locator(".join-card")).toBeVisible();
+  await expect(page.locator(".entry-panel")).toBeVisible();
   await expect(page.locator(".room-field input")).toHaveValue(/missing-e2e-/);
   await expect(page.locator(".join-enter-button")).toBeEnabled();
 });
@@ -254,7 +257,7 @@ test("friend party: invite, readiness and shared game start", async ({ page, bro
   const hostState = observeGame(page);
   const room = `party-e2e-${Date.now().toString(36)}`;
   await page.goto("/");
-  await page.getByRole("button", { name: /친구와 사건 시작/ }).click();
+  await page.getByRole("button", { name: /친구 방 만들기/ }).click();
   await page.getByPlaceholder("게임에서 불릴 이름").fill("방장검사관");
   await page.locator(".room-field input").fill(room);
   await page.locator(".terms-check input").check();
@@ -278,13 +281,13 @@ test("friend party: invite, readiness and shared game start", async ({ page, bro
     const guest = await guestContext.newPage();
     const guestState = observeGame(guest);
     await guest.goto(`http://127.0.0.1:3100/?room=${room}`);
-    await guest.getByRole("button", { name:"초대받은 사건에 합류", exact:true }).click();
+
     await guest.getByPlaceholder("게임에서 불릴 이름").fill("친구검사관");
     await guest.locator(".terms-check input").check();
     await guest.locator(".join-enter-button").click();
     await expect.poll(() => hostState()?.players.filter((player) => !player.bot).length).toBe(2);
     await expect(page.locator(".action-bar .start-game-button")).toBeDisabled();
-    await guest.locator(".mobile-command-dock button").filter({hasText:"준비하기"}).click();
+    await guest.getByRole("button", {name:"준비하기", exact:true}).click();
     await expect.poll(() => guestState()?.players.find((player) => player.id === guestState()?.me.id)?.ready).toBe(true);
     await page.setViewportSize({width:1440,height:900});
     await expect(page.locator(".action-bar .start-game-button")).toBeEnabled();

@@ -386,3 +386,121 @@ def test_ping_gets_pong():
                 if ws.receive_json()["t"] == "pong":
                     return
             pytest.fail("pong was not returned")
+
+
+@pytest.mark.parametrize("query,code", [
+    ("room=a%20b&nick=유효", 4010),
+    ("room=-abc&nick=유효", 4010),
+    (f"room={'z' * 33}&nick=유효", 4010),
+    ("room=name-check&nick=%20%20%20", 4011),
+    ("room=name-check&nick=미완성!", 4011),
+    (f"room=name-check&nick={'가' * 17}", 4011),
+    ("room=name-check&nick=유효&join_only=true&create_only=true", 4010),
+])
+def test_strict_input_rejection_never_falls_back_to_lobby(query, code):
+    with TestClient(app) as client:
+        with client.websocket_connect(f"/api/ws?{query}&strict=true") as ws:
+            with pytest.raises(WebSocketDisconnect) as rejection:
+                ws.receive_json()
+            assert rejection.value.code == code
+
+
+def test_invite_and_create_intents_never_switch_or_become_spectators(monkeypatch):
+    manager = RoomManager()
+    monkeypatch.setattr("app.routes.ws.rooms", manager)
+    with TestClient(app) as client:
+        base = "/api/ws?strict=true&room=%20ROOM-A%20"
+        with client.websocket_connect(
+            f"{base}&nick=%20가A%20&key=host-test-key&create_only=true"
+        ) as host:
+            assert host.receive_json()["nick"] == "가A"
+            assert host.receive_json()["room"] == "room-a"
+            arena = manager.find("room-a")
+            for query, code in [
+                ("nick=같은방&create_only=true", 4015),
+                ("nick=가a&join_only=true", 4012),
+            ]:
+                with client.websocket_connect(f"{base}&{query}") as other:
+                    with pytest.raises(WebSocketDisconnect) as rejection:
+                        other.receive_json()
+                    assert rejection.value.code == code
+            arena._set_phase("day", 45)
+            with client.websocket_connect(f"{base}&nick=친구&join_only=true") as guest:
+                with pytest.raises(WebSocketDisconnect) as rejection:
+                    guest.receive_json()
+                assert rejection.value.code == 4013
+            assert len(arena.players) == 1
+            with client.websocket_connect(
+                f"{base}&nick=변경&key=host-test-key&join_only=true"
+            ) as reconnect:
+                welcome = reconnect.receive_json()
+                assert welcome["resumed"] and welcome["nick"] == "가A"
+                assert reconnect.receive_json()["phase_id"] == arena.phase_id
+
+
+def test_strict_commands_reject_stale_chat_and_repeated_start(monkeypatch):
+    manager = RoomManager()
+    monkeypatch.setattr("app.routes.ws.rooms", manager)
+    with TestClient(app) as client:
+        with client.websocket_connect(
+            "/api/ws?room=first-safety&strict=true&nick=초보&create_only=true"
+        ) as ws:
+            ws.receive_json()
+            token = ws.receive_json()["phase_id"]
+            arena = manager.find("first-safety")
+            command = {"t": "first_start", "phase_id": token}
+            ws.send_json(command)
+            assert ws.receive_json()["phase"] == "reveal"
+            match = arena.match_id
+            for replay in (command, {"t": "chat", "text": "이전 단계", "phase_id": token}):
+                ws.send_json(replay)
+                assert ws.receive_json()["code"] == "stale_phase"
+                state = ws.receive_json()
+                assert state["phase"] == "reveal" and state["chat"] == []
+                assert arena.match_id == match and len(state["players"]) == 4
+
+
+def test_lobby_refresh_restores_seat_and_explicit_leave_releases_it(monkeypatch):
+    manager = RoomManager()
+    monkeypatch.setattr("app.routes.ws.rooms", manager)
+    base = "/api/ws?strict=true&room=refresh-room&nick=방장&key=refresh-host"
+    with TestClient(app) as client:
+        with client.websocket_connect(base + "&create_only=true") as first:
+            original = first.receive_json()["id"]
+            assert first.receive_json()["host"] == original
+        with client.websocket_connect(base + "&join_only=true") as second:
+            welcome = second.receive_json()
+            assert welcome["id"] == original and welcome["resumed"] is True
+            assert second.receive_json()["host"] == original
+            second.close(code=3000, reason="leave")
+        assert manager.find("refresh-room") is None
+
+def test_decision_replay_before_and_after_deadline(monkeypatch):
+    manager = RoomManager()
+    monkeypatch.setattr("app.routes.ws.rooms", manager)
+    monkeypatch.setattr("app.game.Room._ensure_ticker", lambda self: None)
+    with TestClient(app) as client, client.websocket_connect(
+        "/api/ws?room=replay-test&strict=true&nick=voter&key=vote-replay-key"
+    ) as socket:
+        pid = socket.receive_json()["id"]
+        socket.receive_json()
+        room = manager.find("replay-test")
+        room.players["target"] = Player(
+            id="target", key="target-seat-key", nick="대상", coders_id=None, ws=None,
+        )
+        room._set_phase("vote", 30)
+        # No ticker in this fixture. Move only this room across its real
+        # deadline without changing phase_id or the process clock.
+        from time import time
+        room.deadline = time() + 1
+        packet = {"t": "vote", "target": "target", "phase_id": room.phase_id}
+        for _ in range(2):
+            socket.send_json(packet)
+            state = socket.receive_json()
+            assert state["me"]["vote_target"] == "target"
+            assert state["decision_progress"]["completed"] == 1
+        room.deadline = time() - 0.01
+        socket.send_json({**packet, "target": "skip"})
+        assert socket.receive_json()["code"] == "stale_phase"
+        assert socket.receive_json()["me"]["vote_target"] == "target"
+        assert room.votes == {pid: "target"}

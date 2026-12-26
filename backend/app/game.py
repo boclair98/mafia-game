@@ -285,6 +285,8 @@ class Player:
     last_reaction_at: float = 0.0
     last_command_at: float = 0.0
     voice: bool = False
+    # Local grace deadlines restart when a lobby is recovered.
+    lobby_release_at: float = 0.0
 
 
 class Room:
@@ -443,7 +445,7 @@ class Room:
                     raise RoomRecoveringError("room_recovering")
                 self._schedule_scores()
                 return
-            if self.players:
+            if self.players or self._pending_score_results:
                 revision = await self._store.save(payload, self._durable_revision)
             else:
                 await self._store.remove(self.name, self._durable_revision)
@@ -516,7 +518,11 @@ class Room:
                 cards = random.sample(fragments, min(3, len(fragments)))
             self.scene_fragments[player.id] = cards
         self.scene_submissions.clear()
-        self.scene_results.clear()
+
+    def _best_scene_score(self, pid: str) -> int:
+        # Old checkpoints only have the current round's score.
+        result = self.scene_results.get(pid, {})
+        return int(result.get("best_score", result.get("score", 0)))
 
     def _current_night_record(self) -> dict[str, Any] | None:
         return next((record for record in reversed(self.night_records) if record["round"] == self.round), None)
@@ -689,7 +695,7 @@ class Room:
         playable = [p for p in self.players.values() if p.role != "spectator"]
         if not playable:
             return
-        evidence_hits = sum(1 for result in self.scene_results.values() if result.get("score", 0) >= 67)
+        evidence_hits = sum(self._best_scene_score(p.id) >= 67 for p in playable)
         confirmed_theories = sum(1 for theory in self.theories.values() if theory.get("status") == "confirmed")
         partial_theories = sum(1 for theory in self.theories.values() if theory.get("status") == "partial")
         public_claims = len(self.claims)
@@ -709,17 +715,19 @@ class Room:
         if self.case_mode == "first":
             self.case_badges.append({"id": "first-case", "title": "첫 사건 완주", "copy": "짧은 사건의 전 과정을 끝까지 수사했습니다."})
         if not self.case_badges:
-            self.case_badges.append({"id": "witness", "title": "침묵의 목격자", "copy": "사건 파일의 마지막 장면까지 살아남았습니다."})
+            self.case_badges.append({"id": "witness", "title": "침묵의 목격자", "copy": "사건의 결말을 확인했습니다."})
         persuasion = Counter(str(item.get("speaker_id")) for item in self.claims)
         if persuasion:
             pid, count = persuasion.most_common(1)[0]
             player = self.players.get(pid)
             if player:
                 self.best_persuader = {"player_id": pid, "player": player.nick, "copy": f"공식 진술 {count}개를 사건 기록에 남겼습니다."}
-        culprit = next((p for p in playable if p.role == "mafia"), None)
+        culprits = " · ".join(p.nick for p in playable if p.role == "mafia")
+        attacks = sum(bool(record.get("attacker_ids")) for record in self.night_records)
         self.final_highlights = [
             {"kind": "case", "title": "사건의 핵심", "copy": self.case_profile.get("briefing", "")},
-            {"kind": "culprit", "title": "범인의 연결 고리", "copy": f"{culprit.nick}님의 밤 행동과 습격 기록이 같은 시간대에 겹쳤습니다." if culprit else "범인의 행동 연결 고리를 복기하세요."},
+            {"kind": "culprit", "title": "마피아와 습격 기록",
+             "copy": f"마피아는 {culprits}입니다. 복기 기록에서 습격이 확인된 밤은 {attacks}회입니다."},
         ]
         if confirmed_theories or partial_theories:
             self.final_highlights.append({
@@ -794,8 +802,14 @@ class Room:
             existing.ws = ws
             existing.socket_owner = ws
             existing.connected = True
+            existing.lobby_release_at = 0.0
             existing.voice = False
-            existing.nick = nick
+            # Keep the name used in this match’s statements.
+            if self.phase == "lobby" and not any(
+                p is not existing and p.nick.casefold() == nick.casefold()
+                for p in self.players.values()
+            ):
+                existing.nick = nick
             if coders_id is not None:
                 existing.coders_id = coders_id
             self._ensure_host(existing)
@@ -857,7 +871,9 @@ class Room:
                 return candidate
         return f"{nick[:11]}-{secrets.token_hex(2)}"
 
-    def leave(self, pid: str, socket: WebSocket | None = None) -> bool:
+    def leave(
+        self, pid: str, socket: WebSocket | None = None, *, hold_seat: bool = False,
+    ) -> bool:
         player = self.players.get(pid)
         # A replaced connection must never tear down the resumed seat.
         owner = (player.socket_owner or player.ws) if player else None
@@ -866,17 +882,33 @@ class Room:
         self.touch()
         player.voice = False
         player.socket_owner = None
-        if self.phase == "lobby":
+        if self.phase == "lobby" and not hold_seat:
             self.players.pop(pid, None)
             self._last_broadcast_payloads.pop(pid, None)
             self._record(f"{player.nick}님이 자리를 떠났습니다.")
         else:
             player.connected = False
             player.ws = None
+            if self.phase == "lobby":
+                player.lobby_release_at = time.monotonic() + 30
             if self._store is not None and not self.connected_participants:
                 self._pause_clock()
         self._ensure_host()
         return True
+
+    def _release_lobby_seats(self) -> None:
+        # A lobby recovered from a checkpoint has no old sockets. Start
+        # its grace window when the first participant resumes the ticker.
+        now = time.monotonic()
+        for player in list(self.players.values()):
+            if player.is_bot or player.connected:
+                continue
+            if not player.lobby_release_at:
+                player.lobby_release_at = now + 30
+            elif player.lobby_release_at <= now:
+                self.leave(player.id)
+        if self.players and all(player.is_bot for player in self.players.values()):
+            self.players.clear()
 
     def toggle_ready(self, pid: str) -> None:
         if self.phase == "lobby" and pid in self.players:
@@ -950,13 +982,17 @@ class Room:
     def fill_bots(self, pid: str, target: int = 6) -> str | None:
         if self.phase != "lobby" or pid != self.host_id:
             return "방장만 AI 플레이어를 초대할 수 있습니다."
-        target = max(MIN_PLAYERS, min(target, 8, MAX_PLAYERS))
+        limit = 4 if self.lobby_mode == "first" else 8
+        held = sum(not p.connected and not p.is_bot and p.role != "spectator"
+                   for p in self.players.values())
+        target = min(max(MIN_PLAYERS, min(target, limit)), MAX_PLAYERS - held)
         removable = [p for p in self.players.values() if p.is_bot]
         while len(self.lobby_seats) > target and removable:
             bot = removable.pop()
             self.players.pop(bot.id, None)
             self._record(f"AI 플레이어 {bot.nick}님이 테이블을 떠났습니다.")
-        available = [name for name in BOT_NAMES if name not in {p.nick for p in self.players.values()}]
+        taken = {p.nick.casefold() for p in self.players.values()}
+        available = [name for name in BOT_NAMES if name.casefold() not in taken]
         while len(self.lobby_seats) < target and available:
             name = available.pop(random.randrange(len(available)))
             bot = Player(
@@ -1023,7 +1059,9 @@ class Room:
         if self.phase != "lobby" or pid != self.host_id:
             return "방장만 게임을 시작할 수 있습니다."
         active = self.lobby_seats
-        required_players = 4 if self.case_mode == "first" else MIN_PLAYERS
+        if self.case_mode == "first" and len(active) != 4:
+            return "첫 사건은 AI 3명과 함께 4명으로 시작합니다."
+        required_players = MIN_PLAYERS
         if len(active) < required_players:
             return f"최소 {MIN_PLAYERS}명이 필요합니다."
         not_ready = [p.nick for p in active if p.id != self.host_id and not p.ready and not p.is_bot]
@@ -1037,8 +1075,6 @@ class Room:
         self.match_id = str(uuid4())
         mafia_count = 1 if self.case_mode == "first" else (2 if len(active) >= 7 else 1)
         roles = ["mafia"] * mafia_count + ["doctor", "detective"]
-        if self.case_mode == "first":
-            roles += ["citizen"] * max(0, len(active) - len(roles))
         if len(active) >= 6:
             roles.append("trickster")
         if len(active) >= 9:
@@ -1131,7 +1167,7 @@ class Room:
         if self.mode == "solo":
             self._record("혼자 수사 모드 — AI 용의자들이 각자의 기억과 관계를 들고 앉았습니다.")
         if self.case_mode == "first":
-            self._record("진행관 안내 — 8~12분 첫 사건입니다. 각 단서의 행동 태그를 실제 역할과 대조하세요.")
+            self._record("진행관 안내 — 첫 사건입니다. 각 단서의 행동 태그를 실제 역할과 대조하세요.")
         self._draw_round_event()
         self._prepare_scene()
         self._director_beat("사건 감독관", "각자 다른 기록 조각을 받았습니다. 기억을 봉인하고 현장 순서를 맞춰 보세요.", "blue")
@@ -1153,6 +1189,14 @@ class Room:
             player.ready = player.is_bot
             player.intel.clear()
             player.mission = ""
+            player.score = 0
+        self.case_solution.clear()
+        self.case_grade = ""
+        self.case_badges.clear()
+        self.final_highlights.clear()
+        self.best_persuader = None
+        self.ai_memories.clear()
+        self.ai_relationships.clear()
         self.round = 0
         self.winner = None
         self.mode = "party"
@@ -1614,6 +1658,7 @@ class Room:
         score = round((correct_pairs * 0.55 + causal_pairs * 0.45) / total * 100)
         self.scene_submissions[pid] = {"round": self.round, "order": order, "at": int(time.time() * 1000)}
         self.scene_results[pid] = {
+            "best_score": max(score, self._best_scene_score(pid)),
             "round": self.round, "score": score, "total": total,
             "correct_pairs": correct_pairs, "causal_pairs": causal_pairs,
             "deduction": "접수된 행동 → 마감 → 정산 → 개인 결과 → 공개 보고의 흐름과 이번 밤의 실제 결과를 대조했습니다." if causal_pairs else "각 기록에 적힌 단계와 이번 밤의 사건 보고를 다시 대조하세요.",
@@ -1814,7 +1859,6 @@ class Room:
         if len(text) < 5:
             return "계약 내용을 다섯 글자 이상 입력해 주세요."
         self.contracts[pid] = {"id": secrets.token_hex(5), "owner_id": pid, "owner": player.nick, "target_id": target.id, "target": target.nick, "text": text, "round": self.round, "accepted": None}
-        self._record(f"{player.nick}님이 비밀 계약을 제안했습니다.")
         self._moment("contract", "비밀 계약이 봉인되었습니다.", actor=pid, target=target.id)
         if target.is_bot:
             self.contracts[pid]["accepted"] = random.random() > 0.35
@@ -1832,7 +1876,6 @@ class Room:
         owner = self.players.get(str(contract.get("owner_id")))
         if target and owner and owner.is_bot:
             self._remember_ai(owner, "비밀 계약을 수락받음" if accepted else "비밀 계약을 거절당함", target, "trust" if accepted else "doubt")
-        self._record(f"비밀 계약 응답이 봉인되었습니다. ({'수락' if accepted else '거절'})")
         return None
 
     def ghost_echo(self, pid: str, raw: str) -> str | None:
@@ -1881,12 +1924,17 @@ class Room:
                 async with self.mutation_lock:
                     durable_ready = self._store is None or (self._manager is not None and self._manager.persistence_ready)
                     if durable_ready:
-                        idle_limit = settings.room_checkpoint_ttl_seconds if self._store else 300
-                        if not self.connected_players and time.time() - self.last_activity > idle_limit:
+                        if self.phase == "lobby":
+                            self._release_lobby_seats()
+                        # Durable rooms expire by DB clock in the lease worker.
+                        idle_limit = 300
+                        if not self._store and not self.connected_players and time.time() - self.last_activity > idle_limit:
+                            (self._manager or rooms)._remember_expiry(self.name)
                             self.players.clear()
                         elif not self._recovery_paused:
-                            self._run_interrogation()
-                            self._run_bots()
+                            if not self._decision_expired():
+                                self._run_interrogation()
+                                self._run_bots()
                             elapsed = time.time() - self.phase_started_at
                             minimum = EARLY_ADVANCE_MINIMUM[self.pace].get(self.phase, 0)
                             early_ready = (
@@ -1975,11 +2023,11 @@ class Room:
                 return
             self.round += 1
             self.actions.clear()
+            self.votes.clear()
             self._bot_suspicions.clear()
             self.accused_id = None
             self.judgements.clear()
             self.scene_submissions.clear()
-            self.scene_results.clear()
             self.oaths.clear()
             self._record(f"{self.round}일차 밤이 찾아왔습니다.")
             self._draw_round_event()
@@ -2371,6 +2419,15 @@ class Room:
     def _resolve_vote(self) -> None:
         counts = Counter(target for target in self.votes.values() if target != "skip")
         skipped = sum(target == "skip" for target in self.votes.values())
+        missing = sum(
+            p.alive and p.role != "spectator" and p.id not in self.votes
+            for p in self.players.values()
+        )
+        tally = " · ".join(
+            f"{self.players[pid].nick} {total}표"
+            for pid, total in counts.most_common() if pid in self.players
+        )
+        summary = f"{tally + ' · ' if tally else ''}기권 {skipped}표 · 미제출 {missing}명"
         for oath in self.oaths.values():
             if oath.get("round") == self.round and oath.get("owner_id") in self.votes:
                 oath["kept"] = self.votes.get(oath["owner_id"]) == oath.get("target_id")
@@ -2392,14 +2449,14 @@ class Room:
                 if not counts else
                 "표가 갈렸습니다. 최종 피고 없이 오늘의 투표를 종료합니다."
             )
-            line += f" 기권 {skipped}표."
+            line += f" {summary}"
             self._record(line)
             self._moment("vote", line)
             self._set_phase("result", self._seconds("result"))
             return
         self.accused_id = accused.id
         self.judgements.clear()
-        line = f"{accused.nick}님이 최종 피고로 지목되었습니다. 최후 변론을 시작합니다. 기권 {skipped}표."
+        line = f"{accused.nick}님이 지목되었습니다. 최후 변론을 시작합니다. {summary}"
         self._record(line)
         self._moment("accused", line, target=accused.id)
         self._set_phase("defense", self._seconds("defense"))
@@ -2412,10 +2469,15 @@ class Room:
             self._record("피고 상태를 확인할 수 없어 판결을 종료합니다.")
             self._set_phase("result", self._seconds("result"))
             return
+        missing = sum(
+            p.alive and p.role != "spectator" and p.id != self.accused_id and p.id not in self.judgements
+            for p in self.players.values()
+        )
+        tally = f"최종 판결 · 처형 {execute_votes}표 · 석방 {spare_votes}표 · 미제출 {missing}명"
         if execute_votes > spare_votes:
             accused.alive = False
             line = (
-                f"최종 판결 {execute_votes} 대 {spare_votes}. {accused.nick}님이 처형되었습니다. "
+                f"{tally}. {accused.nick}님이 처형되었습니다. "
                 "정체는 사건이 끝날 때까지 공개되지 않습니다."
             )
             self._record(line)
@@ -2429,7 +2491,7 @@ class Room:
             if self._check_win():
                 return
         else:
-            line = f"최종 판결 {execute_votes} 대 {spare_votes}. {accused.nick}님은 석방되었습니다."
+            line = f"{tally}. {accused.nick}님은 석방되었습니다."
             self._record(line)
             self._moment("spared", line, target=accused.id)
         self._set_phase("result", self._seconds("result"))
@@ -2463,6 +2525,9 @@ class Room:
                 f"{'확인' if result == 'confirmed' else '부분 적중' if result == 'partial' else '붕괴'}되었습니다."
             )
         for p in self.players.values():
+            if p.role == "spectator":
+                p.score = 0
+                continue
             won = (winner == "mafia" and p.role == "mafia") or (
                 winner == "citizen" and p.role not in {"mafia", "trickster", "spectator"}
             ) or (winner == "trickster" and p.role == "trickster")
@@ -2492,8 +2557,7 @@ class Room:
             p.score += pressure_hits * 6
             if self._mission_completed(p):
                 p.score += 10
-            scene_result = self.scene_results.get(p.id)
-            if scene_result and scene_result.get("score", 0) >= 67:
+            if self._best_scene_score(p.id) >= 67:
                 p.score += 8
             oath = self.oaths.get(p.id)
             if oath and oath.get("kept") is True:
@@ -2537,7 +2601,7 @@ class Room:
             won = (self.winner == "mafia" and player.role == "mafia") or (
                 self.winner == "citizen" and player.role not in {"mafia", "trickster", "spectator"}
             ) or (self.winner == "trickster" and player.role == "trickster")
-            scene_score = int((self.scene_results.get(player.id) or {}).get("score", 0))
+            scene_score = self._best_scene_score(player.id)
             self._pending_score_results.append({
                 "coders_id": str(player.coders_id), "name": player.nick, "score": player.score,
                 "result": {
@@ -2570,6 +2634,8 @@ class Room:
                 self._pending_score_results = [entry for entry in self._pending_score_results if entry not in completed]
                 try:
                     await self.commit()
+                    if self._manager is not None and self._manager._rooms.get(self.name) is self:
+                        self._manager.sweep(self.name)
                 except RoomRecoveringError:
                     pass  # The durable intent remains; a retry is idempotent.
 
@@ -2592,7 +2658,13 @@ class Room:
 
     def _guide_for(self, viewer: Player) -> str:
         if self.phase == "lobby":
-            return "처음이라면 첫 사건에서 AI와 연습해 보세요. 퀵은 약 20~25분, 클래식은 35분 이상 깊게 토론하는 흐름입니다."
+            if self.lobby_mode in {"first", "solo"}:
+                return "방장이 시작하면 필요한 AI가 자동으로 합류합니다."
+            return "접속한 참가자와 AI가 4명 이상이고 방장을 제외한 친구들이 준비하면 시작할 수 있어요."
+        if self.phase == "gameover":
+            return "역할과 밤 행동, 공식 진술, 표결을 시간순으로 대조해 보세요."
+        if viewer.role == "spectator":
+            return "관전 중입니다. 공개 기록을 살피고 사후 수사실에서 이야기해 보세요."
         if self.phase == "reveal":
             return f"당신은 {ROLE_NAMES.get(viewer.role, viewer.role)}입니다. 역할 카드는 다른 사람에게 보이지 않으니 승리 조건부터 확인하세요."
         if not viewer.alive and viewer.role == "mafia":
@@ -2627,7 +2699,7 @@ class Room:
                 return f"최근 조사 기록: {viewer.intel[-1]} 공개할지, 한 턴 더 숨길지 판단하세요."
             return "한 사람을 몰아가기보다 각자 ‘어젯밤 누구를 선택했는지’ 물어보면 모순을 찾기 쉽습니다."
         if self.phase == "vote":
-            return "투표 대상은 공개되지 않고 봉인 완료 인원만 표시됩니다. 광대는 처형되면 혼자 승리하므로 단순히 수상하다는 이유만으로 찍지 마세요."
+            return "지목을 마치면 표를 공개합니다. 기권과 미제출은 집계에서 빠지고 단독 최다 득표자만 최후 변론을 합니다."
         if self.phase == "defense":
             if viewer.id == self.accused_id:
                 return "최후 변론 시간입니다. 표가 몰린 이유를 반박하고, 확인 가능한 사실을 짧게 제시하세요."
@@ -2635,7 +2707,7 @@ class Room:
         if self.phase == "verdict":
             if viewer.id == self.accused_id:
                 return "최종 판결을 기다리고 있습니다. 피고인은 찬반 투표에 참여할 수 없습니다."
-            return "처형 또는 석방을 선택하세요. 기권표는 판결 수에 포함되지 않습니다."
+            return "마감 전까지 판결을 바꿀 수 있어요. 처형이 석방보다 많아야 처형합니다. 동률은 석방, 미제출은 집계 제외입니다."
         if self.phase == "dawn" and self.clues:
             clue = self.clues[-1]
             return f"감식 단서 {clue['code']}: {clue['title']}. 후보들의 알리바이와 밤 행동 주장을 대조하세요."
@@ -2652,15 +2724,18 @@ class Room:
         now_ms = int(time.time() * 1000)
         recent_reactions = [reaction for reaction in self.reactions if now_ms - int(reaction["at"]) <= 5500]
         visible_chat = [
-            {k: v for k, v in msg.items() if k != "visibility"}
-            for msg in self.chat
-            if msg["visibility"] == "all" or viewer.role == "mafia"
+            dict(msg) for msg in self.chat
+            if msg["visibility"] == "all"
+            or (msg["visibility"] == "mafia" and viewer.role == "mafia")
         ]
         mafia_team = [
             p.id for p in self.players.values()
             if viewer.role == "mafia" and p.role == "mafia"
         ]
-        decision_completed, decision_total = self._decision_progress()
+        # Revealing eligible night actors lets players infer hidden roles.
+        decision_completed, decision_total = (
+            (0, 0) if self.phase == "night" else self._decision_progress()
+        )
         pressure_key = f"{self.round}:{viewer.id}"
         current_pressure = {
             key.split(":", 1)[1]: target_id
@@ -2845,7 +2920,10 @@ class Room:
                     and viewer.id not in self.memory_seals
                 ),
                 "scene_fragments": self.scene_fragments.get(viewer.id, []),
-                "scene_result": self.scene_results.get(viewer.id),
+                "scene_result": (
+                    self.scene_results.get(viewer.id)
+                    if self.scene_results.get(viewer.id, {}).get("round") == self.round else None
+                ),
                 "can_reconstruct": (
                     self.phase in {"dawn", "day", "vote"} and viewer.alive
                     and self.scene_submissions.get(viewer.id, {}).get("round") != self.round
@@ -2904,7 +2982,7 @@ class Room:
             "case_log": list(self.case_log),
             "clues": [self._public_clue(clue) for clue in self.clues],
             "guide": self._guide_for(viewer),
-            "chat": visible_chat[-30:],
+            "chat": visible_chat,
             "ghost_chat": list(self.ghost_chat) if (not viewer.alive or viewer.role == "spectator") else [],
             "reactions": recent_reactions,
             "speaker_id": self.speaker_id,
@@ -2914,7 +2992,7 @@ class Room:
                 item for item in self.questions
                 if item["round"] == self.round and item["speaker_id"] == self.speaker_id
             ][-5:],
-            "claims": list(self.claims)[-12:],
+            "claims": list(self.claims) if self.phase == "gameover" else list(self.claims)[-12:],
             "read_summary": read_summary,
             "moments": visible_moments if self.phase == "gameover" else visible_moments[-6:],
         }
@@ -2987,6 +3065,7 @@ class Room:
 class RoomManager:
     def __init__(self, max_rooms: int | None = None) -> None:
         self._rooms: dict[str, Room] = {}
+        self._expired: dict[str, float] = {}
         self.max_rooms = max_rooms or settings.max_rooms
         self._store: RoomStore | None = None
         self._persistence_ready = False
@@ -3034,6 +3113,10 @@ class RoomManager:
                 room._durable_checkpoint, room._durable_revision = payload, revision
                 restored[room.name] = room
             self._rooms = restored
+            if isinstance(self._store, RoomStore):
+                for name in self._store.expired_on_load:
+                    self._remember_expiry(name)
+                self._store.expired_on_load.clear()
             self._persistence_ready = True
             for room in restored.values():
                 room._schedule_scores()
@@ -3055,6 +3138,24 @@ class RoomManager:
             if self.persistence_ready:
                 try:
                     if await self._store.renew():
+                        self._forget_expired_codes()
+                        # A restored or emptied room can have durable result
+                        # intents but no active ticker to retry delivery.
+                        for room in list(self._rooms.values()):
+                            if (
+                                room._pending_score_results and not room.mutation_lock.locked()
+                                and room._durable_checkpoint is not None
+                                and room._durable_checkpoint["room"]["_pending_score_results"]
+                                and self._store.expiries.get(room.name, 0) > time.time()
+                            ):
+                                room._schedule_scores()
+                        if any(expiry <= time.time() for expiry in self._store.expiries.values()):
+                            for name in await self._store.prune_expired():
+                                # A code may have been reused during the database await.
+                                if self._store.expiries.get(name, 0) <= time.time():
+                                    self.find(name)
+                                    self._store.expiries.pop(name, None)
+                                    self._remember_expiry(name)
                         continue
                 except Exception:
                     self._store.epoch = None
@@ -3106,6 +3207,28 @@ class RoomManager:
         except Exception:
             self._store.epoch = None
 
+    def _forget_expired_codes(self) -> None:
+        now = time.monotonic()
+        while self._expired:
+            oldest = next(iter(self._expired))
+            if self._expired[oldest] > now:
+                return
+            del self._expired[oldest]
+
+    def _remember_expiry(self, name: str) -> None:
+        # Recent, bounded codes only. No identity, seat key or chat survives.
+        self._forget_expired_codes()
+        self._expired.pop(name, None)
+        self._expired[name] = time.monotonic() + 3600
+        if len(self._expired) > self.max_rooms:
+            self._expired.pop(next(iter(self._expired)))
+
+    def missing_reason(self, name: str) -> tuple[int, str]:
+        self._forget_expired_codes()
+        if name in self._expired:
+            return 4014, "expired"
+        return 4007, "room_not_found"
+
     def find(self, name: str) -> Room | None:
         """Look up an invitation without implicitly creating a new room."""
         room = self._rooms.get(name)
@@ -3116,6 +3239,7 @@ class RoomManager:
                     if task:
                         task.cancel()
                 self._rooms.pop(name, None)
+                self._remember_expiry(name)
                 return None
         return room
 
@@ -3124,6 +3248,7 @@ class RoomManager:
         if name not in self._rooms:
             if len(self._rooms) >= self.max_rooms:
                 raise RoomCapacityError("room_capacity")
+            self._expired.pop(name, None)
             room = Room(name)
             room._manager, room._store = self, self._store
             self._rooms[name] = room
@@ -3131,7 +3256,7 @@ class RoomManager:
 
     def sweep(self, name: str) -> None:
         room = self._rooms.get(name)
-        if room is not None and not room.players:
+        if room is not None and not room.players and not room._pending_score_results:
             self._rooms.pop(name, None)
 
     @property

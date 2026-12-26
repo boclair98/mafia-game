@@ -928,3 +928,115 @@ def test_room_manager_rejects_new_rooms_at_process_limit():
         pass
     else:
         raise AssertionError("room capacity should reject the second room")
+
+
+def test_trickster_outranks_parity_and_observer_earns_nothing():
+    room = room_with("mafia", "citizen", "trickster", "spectator")
+    room.players["p4"].alive = False
+    room.phase = "verdict"
+    room.accused_id = "p3"
+    room.judgements = {"p1": True, "p2": True}
+    room._resolve_verdict()
+    assert room.phase == "gameover" and room.winner == "trickster"
+    assert room.players["p3"].score > room.players["p1"].score
+    assert room.players["p4"].score == 0
+    room._finish("mafia")
+    assert room.winner == "trickster"
+
+
+def test_rematch_purges_bot_relationships_private_data_and_scores():
+    room = room_with("citizen")
+    room.lobby_mode = "first"
+    assert room.first_start("p1") is None
+    bot = next(p for p in room.players.values() if p.is_bot)
+    room._remember_ai(bot, "이전 사건", room.players["p1"], "anger")
+    room._finish("citizen")
+    assert room.rematch("p1") is None
+    assert not room.ai_relationships and not room.ai_memories
+    assert not room.case_solution and not room.private_leads
+    assert all(not p.score and not p.intel for p in room.players.values())
+    assert room.fill_bots("p1", 8) is None
+    assert room.start("p1") is None
+    assert len(room.players) == 4
+
+
+def test_private_contract_and_night_eligibility_are_not_public():
+    room = room_with("mafia", "doctor", "detective", "citizen")
+    room.phase = "day"
+    assert room.make_contract("p1", "p2", "우리끼리만 확인합니다") is None
+    assert room.respond_contract("p2", room.contracts["p1"]["id"], True) is None
+    outsider = room._state_for(room.players["p3"])
+    assert outsider["contracts"] == []
+    assert not any("비밀 계약" in line for line in outsider["case_log"])
+    room._set_phase("night", 30)
+    assert room.add_chat("p1", "조용히 합시다") is None
+    assert room._state_for(room.players["p1"])["chat"][-1]["visibility"] == "mafia"
+    outsider = room._state_for(room.players["p3"])
+    assert not outsider["chat"]
+    assert outsider["decision_progress"] == {"completed": 0, "total": 0}
+
+
+def test_lobby_grace_transfers_host_and_prevents_ai_overbooking(monkeypatch):
+    room = room_with(*(["citizen"] * 12))
+    clock = [100.0]
+    monkeypatch.setattr("app.game.time.monotonic", lambda: clock[0])
+    for i in range(1, 11):
+        assert room.leave(f"p{i}", hold_seat=True)
+    assert room.host_id == "p11"
+    assert room.fill_bots("p11", 8) is None
+    assert not any(p.is_bot for p in room.players.values())
+    assert len(room.lobby_seats) == 2
+    room._release_lobby_seats()
+    assert len(room.players) == 12
+    clock[0] += 31
+    room._release_lobby_seats()
+    assert set(room.players) == {"p11", "p12"}
+    assert room.fill_bots("p11", 8) is None
+    assert len(room.lobby_seats) == 8
+
+
+def test_round_tallies_distinguish_replacement_skip_and_missing():
+    room = room_with("mafia", "doctor", "citizen", "detective")
+    room.round = 1
+    room._set_phase("vote", 10)
+    for target in ("p2", "p3", "p3"):
+        assert room.vote("p1", target) is None
+    assert room.vote("p2", "skip") is None
+    room._advance()
+    assert room.accused_id == "p3"
+    nomination = room.moments[-1]["text"]
+    assert "P3 1표" in nomination and "기권 1표" in nomination and "미제출 2명" in nomination
+    room._advance()
+    assert room.judge("p1", True) is None
+    assert room.judge("p2", False) is None
+    room._advance()
+    assert room.players["p3"].alive
+    assert "처형 1표 · 석방 1표 · 미제출 1명" in room.moments[-1]["text"]
+
+
+def test_human_using_bot_name_keeps_seven_distinct_ai_neighbors():
+    room = room_with("citizen")
+    room.players["p1"].nick = "루나"
+    assert room.solo_start("p1") is None
+    assert len(room.players) == 8
+    assert len({p.nick.casefold() for p in room.players.values()}) == 8
+    assert sum(p.is_bot for p in room.players.values()) == 7
+
+
+def test_scene_credit_survives_a_later_night_without_carrying_over_to_rematch():
+    room = room_with("mafia", "doctor", "detective", "citizen")
+    room.round = 1
+    room.phase = "day"
+    room.case_solution = {"order": ["a", "b"], "links": {"a": "b"}}
+    room.scene_fragments["p1"] = [{"id": "a"}, {"id": "b"}]
+    assert room.reconstruct_scene("p1", ["a", "b"]) is None
+    room._set_phase("result", 1)
+    room._advance()
+    assert room.round == 2 and room._state_for(room.players["p1"])["me"]["scene_result"] is None
+    assert room._best_scene_score("p1") == 100
+    room._advance()
+    room._finish("mafia")
+    assert any(badge["id"] == "timeline" for badge in room.case_badges)
+    assert "0회" in room.final_highlights[1]["copy"]
+    assert room.rematch("p1") is None
+    assert room._best_scene_score("p1") == 0

@@ -28,7 +28,7 @@ BADGE_CATALOG: tuple[dict[str, str], ...] = (
     {
         "id": "case-solver",
         "title": "사건 해결자",
-        "copy": "시민 팀 또는 개인 승리를 기록했습니다.",
+        "copy": "한 번 이상 승리했습니다.",
     },
     {
         "id": "timeline-analyst",
@@ -38,7 +38,7 @@ BADGE_CATALOG: tuple[dict[str, str], ...] = (
     {
         "id": "social-detective",
         "title": "심문 기록관",
-        "copy": "질문·진술·맹세로 테이블의 증거를 만들었습니다.",
+        "copy": "질문·진술·맹세·계약·사후 메시지 중 하나를 남겼습니다.",
     },
     {
         "id": "solo-survivor",
@@ -119,7 +119,7 @@ def _daily_missions(profile: InvestigatorProfile, today: date) -> list[dict[str,
         {
             "id": "daily-social",
             "title": "한 줄의 심문",
-            "copy": "질문·진술·맹세 중 하나를 남기세요.",
+            "copy": "질문·진술·맹세·계약·사후 메시지 중 하나를 남기세요.",
             "progress": min(daily_social, 1),
             "target": 1,
         },

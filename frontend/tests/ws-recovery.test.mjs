@@ -7,7 +7,7 @@ const source = await readFile(new URL("../lib/ws.ts", import.meta.url), "utf8");
 const { outputText } = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } });
 const { GameSocket } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString("base64")}`);
 
-function environment(t) {
+function environment(t, url = "ws://127.0.0.1/room?key=synthetic") {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: 1000 });
   t.mock.method(Math, "random", () => 1);
   const sockets = [], statuses = [], messages = [], fatal = [];
@@ -26,10 +26,24 @@ function environment(t) {
   globalThis.document = new EventTarget();
   document.visibilityState = "visible";
   Object.defineProperty(globalThis, "navigator", { configurable: true, value: { onLine: true } });
-  const game = new GameSocket("ws://127.0.0.1/room?key=synthetic", { onStatus: (status) => statuses.push(status), onMessage: (message) => messages.push(message), onFatal: (reason) => fatal.push(reason) });
+  const game = new GameSocket(url, { onStatus: (status) => statuses.push(status), onMessage: (message) => messages.push(message), onFatal: (reason) => fatal.push(reason) });
   t.after(() => game.close());
   return { game, sockets, statuses, messages, fatal };
 }
+
+test("after welcome even a lost first snapshot can only resume the original seat", (t) => {
+  const { sockets, fatal } = environment(t, "ws://127.0.0.1/api/ws?room=case&key=synthetic&strict=true&create_only=true");
+  sockets[0].open();
+  sockets[0].message({ t: "welcome" });
+  sockets[0].serverClose(4008);
+  t.mock.timers.tick(500);
+  const query = new URL(sockets[1].url).searchParams;
+  assert.deepEqual(Object.fromEntries(query), { room: "case", key: "synthetic", strict: "true", join_only: "true" });
+  sockets[1].serverClose(4014);
+  t.mock.timers.tick(60000);
+  assert.deepEqual(fatal, ["expired"]);
+  assert.equal(sockets.length, 2);
+});
 
 test("TCP upgrade is not game recovery; the first authoritative snapshot marks it open", (t) => {
   const { game, sockets, statuses } = environment(t);

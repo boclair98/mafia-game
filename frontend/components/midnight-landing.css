@@ -28,18 +28,9 @@
 @media(max-width:760px) { .midnight-nav { min-height:74px; padding:0 20px; }.midnight-nav nav { display:none; }.midnight-nav-end { margin-left:auto; gap:8px; }.midnight-hero { min-height:610px; padding:65px 24px 74px; align-items:center; }.midnight-hero-shade { background:linear-gradient(90deg,rgba(13,15,18,.92),rgba(13,15,18,.7) 52%,rgba(13,15,18,.2)),linear-gradient(0deg,#0d0f12,transparent 45%); }.midnight-hero h1 { font-size:58px; }.midnight-hero-copy { font-size:16px; }.midnight-facts { gap:15px; }.midnight-modes,.midnight-file,.midnight-roles { width:calc(100% - 40px); }.midnight-mode-grid { gap:12px; }.midnight-mode { padding:18px; }.midnight-mode > b { font-size:20px; }.midnight-mode p { font-size:13px; }.midnight-flow { grid-template-columns:repeat(2,minmax(0,1fr)); gap:35px 24px; }.midnight-role-layout { grid-template-columns:1fr; gap:16px; }.midnight-role-list { grid-template-columns:repeat(4,minmax(0,1fr)); }.midnight-role-list button { padding:14px 8px; flex-direction:column; gap:10px; text-align:center; }.midnight-role-list button > svg { display:none; }.midnight-role-list button > span:nth-child(2) { gap:6px; }.midnight-role-list small { font-size:8px; }.midnight-role-list b { font-size:14px; }.midnight-footer { padding:28px 20px 36px; gap:16px; }.midnight-footer p { width:calc(100% - 155px); line-height:1.7; } }
 @media(max-width:600px) { .midnight-brand b { font-size:19px; }.midnight-brand small { font-size:9px; }.midnight-nav { padding:0 20px; gap:12px; }.midnight-hero { min-height:620px; padding:49px 24px 72px; }.midnight-scene img { object-position:50% 42%; }.midnight-hero h1 { margin:23px 0; font-size:clamp(43px,12.4vw,62px); line-height:1.27; }.midnight-eyebrow { font-size:9px; letter-spacing:.1em; }.midnight-hero-shade { background:linear-gradient(0deg,#0d0f12 0%,rgba(13,15,18,.7) 22%,rgba(13,15,18,.59) 80%,rgba(13,15,18,.45)),linear-gradient(90deg,rgba(13,15,18,.5),transparent); }.midnight-hero-copy { color:#e0d7c9; line-height:1.9; }.desktop-break { display:none; }.midnight-hero-actions { gap:16px; margin-top:30px; align-items:flex-start; flex-direction:column; }.midnight-primary { width:100%; min-height:56px; font-size:15px; justify-content:space-between; }.midnight-guide { font-size:13px; min-height:44px; }.midnight-hero-note { margin:11px 0 0; }.midnight-hero-actions + .midnight-hero-note { position:relative; }.midnight-facts { margin-top:25px; gap:14px; font-size:11px; }.midnight-scroll { bottom:12px; left:24px; }.midnight-modes { padding:22px 0 50px; }.midnight-mode-heading { gap:8px; align-items:center; margin-bottom:17px; }.midnight-mode-heading h2 { font-size:16px; line-height:1.7; max-width:190px; }.midnight-mode-heading > button { font-size:12px; white-space:nowrap; }.midnight-mode-grid { grid-template-columns:1fr; }.midnight-mode { padding:22px 22px 18px; display:grid; grid-template-columns:1fr auto; }.mode-icon { grid-row:1 / 4; grid-column:2; margin:0 0 0 12px; align-self:start; }.mode-top { grid-column:1; font-size:11px; }.midnight-mode > b { grid-column:1; font-size:22px; margin-top:9px; }.midnight-mode p { grid-column:1 / -1; font-size:14px; margin:11px 0 18px; line-height:1.8; }.mode-link { grid-column:1 / -1; padding-top:14px; }.midnight-file,.midnight-roles { padding:46px 0 50px; }.midnight-flow { margin-top:30px; gap:28px 20px; }.midnight-flow h3 { font-size:16px; line-height:1.7; }.midnight-flow p { font-size:14px; line-height:1.85; }.midnight-flow article > div { padding-bottom:20px; }.midnight-role-detail { padding:23px; }.midnight-role-detail p { font-size:15px; }.midnight-section-heading p { font-size:15px; }.midnight-footer > p { display:none; }.midnight-footer > div { width:100%; }.midnight-footer > button { min-height:44px; }.landing-shell .join-mode-picker small { font-size:10px; }.landing-shell .join-gate .join-card { padding-left:20px; padding-right:20px; border-radius:10px 10px 0 0; }.landing-shell .join-steps { gap:6px; }.landing-shell .join-steps span { font-size:10px; }.landing-shell .join-steps i { min-width:4px; } }
 @media(prefers-reduced-motion:reduce) { .midnight-home * { transition:none!important; scroll-behavior:auto!important; } }
-.landing-shell .join-card .terms-check > span { display:grid; gap:8px; min-width:0; }
-.landing-shell .join-card .terms-check small button { min-height:32px; }
-.landing-shell .join-card .terms-check small { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
-.landing-shell .join-mode-picker { grid-template-columns:repeat(3,minmax(0,1fr)); }
-.landing-shell .join-mode-picker button { flex-direction:column; align-items:flex-start; gap:10px; }
-.landing-shell .join-mode-picker button span { min-width:0; }
-.landing-shell .join-mode-picker button small { color:#b1aaa0; }
 @media(max-width:600px) {
   .landing-shell .join-object-seal { display:none; }
   .landing-shell .join-gate .join-card h2 { margin-top:28px; }
-  .landing-shell .join-mode-picker button { padding:12px 9px; min-height:94px; }
-  .landing-shell .join-card .terms-check b { letter-spacing:0; }
 }
 
 .midnight-entry-shortcuts { max-width: 560px; margin-top: 13px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
@@ -47,13 +38,8 @@
 .midnight-entry-shortcuts > button { min-height: 40px; padding: 0 10px; border: 1px solid rgba(235,225,205,.18); background: rgba(5,7,10,.36); color: #e4ded2; font-size: 12px; font-weight: 650; cursor: pointer; }
 .midnight-entry-shortcuts > button:hover { border-color: rgba(210,185,139,.7); background: rgba(210,185,139,.09); }
 .midnight-entry-shortcuts > button:focus-visible { outline: 2px solid #e0c58d; outline-offset: 2px; }
-.join-room-help { display: block; margin-top: 7px; color: #b7b0a5; font-size: 12px; line-height: 1.55; word-break: keep-all; }
-.landing-shell .join-card .terms-check b { color: #e8e2d8; }
 .tutorial-controls > span { color: #b6ada0; font: 11px/1 monospace; font-variant-numeric: tabular-nums; }
-.tutorial-controls > div button { width: 44px; height: 36px; min-height: 44px; display: grid; place-items: center; background: transparent; }
-.tutorial-controls > div button::before { content: ""; width: 22px; height: 3px; display: block; background: rgba(255,255,255,.32); }
-.tutorial-controls > div button.active::before { background: var(--red); }
-.tutorial-film.scene-5 .tutorial-controls > div { display: none; }
+
 
 @media(max-width:600px) {
   .midnight-hero { min-height: 580px; padding: 38px 20px 56px; }

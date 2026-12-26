@@ -80,14 +80,14 @@ test("two synthetic microphones receive RTP and recover muted voice intent", asy
   const room = `party-voice-e2e-${Date.now().toString(36)}`;
   try {
     await host.goto("/");
-    await host.getByRole("button", { name: /친구와 사건 시작/ }).click();
+    await host.getByRole("button", { name: /친구 방 만들기/ }).click();
     await host.getByPlaceholder("게임에서 불릴 이름").fill("음성검사관A");
     await host.locator(".room-field input").fill(room);
     await host.locator(".terms-check input").check();
     await host.locator(".join-enter-button").click();
     await expect(host.locator(".game-shell")).toBeVisible();
     await guest.goto(`/?room=${room}`);
-    await guest.getByRole("button", { name: "초대받은 사건에 합류", exact: true }).click();
+
     await guest.getByPlaceholder("게임에서 불릴 이름").fill("음성검사관B");
     await guest.locator(".terms-check input").check();
     await guest.locator(".join-enter-button").click();

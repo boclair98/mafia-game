@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import type { ReactNode } from "react";
 
 import { AppErrorBoundary } from "@/components/AppErrorBoundary";
-import { WarmingBar } from "@/components/WarmingBanner";
+
 import "./globals.css";
 import "./fonts.css";
 
@@ -35,6 +35,7 @@ export const metadata: Metadata = {
 export const viewport = {
   width: "device-width",
   initialScale: 1,
+  interactiveWidget: "resizes-content" as const,
   viewportFit: "cover" as const,
   themeColor: "#080a0d",
 };
@@ -42,11 +43,7 @@ export const viewport = {
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="ko">
-      <head>
-        <link rel="preload" href="/fonts/PretendardVariable.woff2" as="font" type="font/woff2" crossOrigin="anonymous" />
-      </head>
       <body>
-        <WarmingBar />
         <AppErrorBoundary>{children}</AppErrorBoundary>
       </body>
     </html>

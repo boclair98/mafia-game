@@ -206,8 +206,11 @@ async def test_old_state_cannot_be_miscounted_as_a_new_command_ack(monkeypatch):
         return FakeTransport(ready=True, emit_ack=False)
 
     monkeypatch.setattr("websockets.asyncio.client.connect", fake_connect)
-    seat = seat_for_test(timeout=0.02)
+    # The 20 ms deadline is for the unanswered command, not for the
+    # initial connection (a slow event loop could fail before the assertion).
+    seat = seat_for_test()
     await seat.connect()
+    seat.timeout = 0.02
     try:
         with pytest.raises(LoadFailure, match="command_timeout"):
             await seat.command(
