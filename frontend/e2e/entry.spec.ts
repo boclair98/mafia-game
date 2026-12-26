@@ -138,3 +138,45 @@ test("ranking return path, error, empty and long entries remain readable on shor
     expect(await dialog.locator(".ranking-modal").evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
   }
 });
+
+test("opening a new records view supersedes an old login target, without mixing guest and member stats", async ({ page }) => {
+  let member = false;
+  let available = false;
+  await page.route("**/api/me", route => route.fulfill(member ?
+    {json:{coders_id:"test", display_name:"새 수사관"}} : {status:401, json:{}}));
+  await page.route("**/api/leaderboard", route => route.fulfill({json:[]}));
+  await page.route("**/api/passport", route => route.fulfill(available ? {json:{
+    investigator:{display_name:"새 수사관",level:100,xp:260000,level_xp:0,next_level_xp:0,
+      cases_played:500,cases_won:100,current_streak:0,best_streak:5,best_score:160},
+    daily_missions:[],badges:[],recent_cases:[],
+  }} : {status:503,json:{}}));
+  await page.addInitScript(() => {
+    localStorage.setItem("black-midnight:stats", JSON.stringify({games:7,wins:3}));
+    localStorage.setItem("black-midnight:guest-results-v1", JSON.stringify([{id:"old",won:true}]));
+  });
+  await page.setViewportSize({width:360,height:800});
+  await page.goto("/?view=ranking&utm_source=guest");
+  await page.getByRole("button",{name:"랭킹 닫기"}).click();
+  await page.getByRole("button",{name:/패스포트/}).first().click();
+  const passport = page.getByRole("dialog",{name:"수사관 패스포트"});
+  await expect(passport.locator(".guest-results b")).toHaveText(["1판","1판"]);
+  const loginTarget = new URL((await passport.getByRole("link").getAttribute("href"))!).searchParams.get("return_to");
+  expect(loginTarget).toBe(new URL("/?view=passport", page.url()).href);
+  await page.keyboard.press("Escape");
+  await page.goto("/?view=passport");
+  await page.getByRole("button",{name:"패스포트 닫기"}).click();
+  await page.getByRole("button",{name:/랭킹|명예의 전당/}).first().click();
+  const ranking = page.getByRole("dialog",{name:"명예의 전당"});
+  const rankingTarget = new URL((await ranking.getByRole("link").getAttribute("href"))!).searchParams.get("return_to");
+  expect(rankingTarget).toBe(new URL("/?view=ranking",page.url()).href);
+  member = true;
+  await page.goto(loginTarget!);
+  await expect(passport.getByRole("alert")).toContainText("조회에 실패");
+  available = true;
+  await passport.getByRole("button",{name:"다시 조회"}).click();
+  await expect(passport).toContainText("최고 레벨 달성");
+  await expect(passport).toContainText("누적 260000 XP");
+  await expect(passport).not.toContainText("다음 레벨");
+  await expect(passport).not.toContainText("게스트 기록");
+  await expect(passport.locator(".passport-empty")).toBeVisible();
+});

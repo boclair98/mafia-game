@@ -32,7 +32,7 @@ function environment(t, url = "ws://127.0.0.1/room?key=synthetic") {
 }
 
 test("after welcome even a lost first snapshot can only resume the original seat", (t) => {
-  const { sockets, fatal } = environment(t, "ws://127.0.0.1/api/ws?room=case&key=synthetic&strict=true&create_only=true");
+  const { sockets, fatal } = environment(t, "ws://127.0.0.1/api/ws?room=case&key=synthetic&strict=true&create_only=true&start_ai=first");
   sockets[0].open();
   sockets[0].message({ t: "welcome" });
   sockets[0].serverClose(4008);

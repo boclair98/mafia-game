@@ -49,16 +49,34 @@ def _socket_identity(ws: WebSocket) -> tuple[UUID | None, str | None]:
 def _admission(
     arena: Room, player_key: str, coders_id: UUID | None,
     nick: str, join_only: bool, create_only: bool,
+    start_ai: str | None = None,
 ):
     existing = next((p for p in arena.players.values() if p.key == player_key), None)
-    if existing is not None and existing.coders_id is not None and existing.coders_id != coders_id:
+    if existing is not None and (
+        existing.is_bot or (existing.seat_owner is not None and existing.seat_owner != coders_id)
+    ):
         return 4009, "seat_unauthorized"
     # Login can bind a guest seat. The key proves control of that seat,
     # but it must not bypass the one-seat-per-account rule.
     if coders_id is not None and any(
-        p is not existing and p.coders_id == coders_id for p in arena.players.values()
+        p is not existing and p.seat_owner == coders_id for p in arena.players.values()
     ):
         return 4012, "duplicate_nick"
+    if start_ai is not None:
+        if arena.lobby_mode != start_ai:
+            return 4015, "already_exists"
+        if existing is not None:
+            # Leaving the finished game can clear host_id. The original
+            # human seat may reclaim it, but never take over a party room.
+            expected_case = "first" if start_ai == "first" else "classic"
+            if (
+                existing.role == "spectator"
+                or arena.host_id not in (None, existing.id)
+                or any(not p.is_bot and p is not existing for p in arena.players.values())
+                or arena.case_mode != expected_case
+                or (arena.phase != "lobby" and arena.mode != "solo")
+            ):
+                return 4015, "already_exists"
     if existing is not None:
         return None
     if not arena.players and arena._pending_score_results:
@@ -224,6 +242,7 @@ async def game_socket(
     join_only: bool = False,
     create_only: bool = False,
     strict: bool = False,
+    start_ai: str | None = None,
 ) -> None:
     if not rooms.persistence_ready:
         await _reject_socket(ws, 4008, "room_recovering")
@@ -233,6 +252,15 @@ async def game_socket(
     if not room_name or clean_room_name(room_name) != room_name or (join_only and create_only):
         await _reject_socket(ws, 4010, "invalid_room")
         return
+    if not create_only:
+        start_ai = None
+    if start_ai is not None:
+        if start_ai not in {"first", "solo"}:
+            await _reject_socket(ws, 4010, "invalid_room")
+            return
+        if not room_name.startswith(f"{start_ai}-"):
+            await _reject_socket(ws, 4015, "already_exists")
+            return
     chosen_nick = unicodedata.normalize("NFC", (platform_name or nick or "").strip())
     if platform_name:
         chosen_nick = clean_nick(chosen_nick, f"회원-{secrets.token_hex(3)}")
@@ -250,7 +278,7 @@ async def game_socket(
     if arena is None:
         await _reject_socket(ws, *rooms.missing_reason(room_name))
         return
-    rejection = _admission(arena, player_key, coders_id, chosen_nick, join_only, create_only)
+    rejection = _admission(arena, player_key, coders_id, chosen_nick, join_only, create_only, start_ai)
     if rejection:
         rooms.sweep(room_name)
         await _reject_socket(ws, *rejection)
@@ -279,13 +307,17 @@ async def game_socket(
         async with arena.mutation_lock:
             if not rooms.persistence_ready or rooms.find(room_name) is not arena:
                 raise RoomRecoveringError("room_recovering")
-            rejection = _admission(arena, player_key, coders_id, chosen_nick, join_only, create_only)
+            rejection = _admission(arena, player_key, coders_id, chosen_nick, join_only, create_only, start_ai)
             if rejection:
                 rooms.sweep(room_name)
                 await ws.close(code=rejection[0], reason=rejection[1])
                 return
             previous_socket = next((p.ws for p in arena.players.values() if p.key == player_key), None)
             player, resumed = arena.join(ws, chosen_nick, coders_id, player_key)
+            if start_ai is not None and resumed and arena.phase == "gameover" and arena.host_id == player.id:
+                # Commit the clean lobby before the first state. The existing
+                # phase-bound start command still deals the new roles.
+                arena.rematch(player.id)
             await arena.commit()
             if previous_socket is not None and previous_socket is not ws:
                 try:

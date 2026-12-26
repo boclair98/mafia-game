@@ -289,6 +289,18 @@ class Player:
     # Local grace deadlines restart when a lobby is recovered.
     lobby_release_at: float = 0.0
     social_actions: int = 0
+    # A returning guest can secure the seat now, but cannot claim a match
+    # that began before login. Refresh the nickname on each authenticated join.
+    next_member_id: UUID | None = field(default=None, repr=False)
+    next_nick: str | None = None
+
+    @property
+    def seat_owner(self) -> UUID | None:
+        return self.coders_id or self.next_member_id
+
+    @property
+    def ranked(self) -> bool:
+        return self.coders_id is not None and not self.is_bot and self.role != "spectator"
 
     def credit_social_action(self) -> None:
         # Scoring spans the whole case, unlike the rolling public feeds.
@@ -816,8 +828,12 @@ class Room:
                 for p in self.players.values()
             ):
                 existing.nick = nick
-            if coders_id is not None:
-                existing.coders_id = coders_id
+            if coders_id is not None and existing.coders_id is None:
+                if self.phase == "lobby":
+                    existing.coders_id = coders_id
+                else:
+                    existing.next_member_id = coders_id
+                    existing.next_nick = nick
             self._ensure_host(existing)
             # A resumed seat has a new socket and must receive a fresh snapshot
             # even if the game state did not change while it reconnected.
@@ -867,13 +883,13 @@ class Room:
             (player.id for player in self.players.values() if eligible(player)), None,
         )
 
-    def _unique_nick(self, nick: str) -> str:
-        existing = {p.nick for p in self.players.values()}
-        if nick not in existing:
+    def _unique_nick(self, nick: str, *, exclude: Player | None = None) -> str:
+        existing = {p.nick.casefold() for p in self.players.values() if p is not exclude}
+        if nick.casefold() not in existing:
             return nick
         for suffix in range(2, 100):
             candidate = f"{nick[:13]} {suffix}"
-            if candidate not in existing:
+            if candidate.casefold() not in existing:
                 return candidate
         return f"{nick[:11]}-{secrets.token_hex(2)}"
 
@@ -1189,6 +1205,12 @@ class Room:
             return "방장만 다시 게임을 준비할 수 있습니다."
         self.players = {p.id: p for p in self.players.values() if p.connected or p.is_bot}
         for player in self.players.values():
+            if player.next_member_id is not None:
+                player.coders_id = player.next_member_id
+                player.next_member_id = None
+                if player.next_nick:
+                    player.nick = self._unique_nick(player.next_nick, exclude=player)
+                player.next_nick = None
             if player.role == "spectator":
                 continue
             player.role = "citizen"
@@ -2594,7 +2616,7 @@ class Room:
         self._build_awards()
         self._build_case_report()
         self._set_phase("gameover", 0)
-        if not any(player.coders_id is not None for player in self.players.values()):
+        if not any(player.ranked for player in self.players.values()):
             return
         self._freeze_score_results()
         if self._store is None:
@@ -2603,14 +2625,15 @@ class Room:
     def _freeze_score_results(self) -> None:
         """Freeze result data before rematch can replace roles and the case."""
         for player in self.players.values():
-            if player.coders_id is None or player.score <= 0 or player.role == "spectator":
+            if not player.ranked:
                 continue
             won = (self.winner == "mafia" and player.role == "mafia") or (
                 self.winner == "citizen" and player.role not in {"mafia", "trickster", "spectator"}
             ) or (self.winner == "trickster" and player.role == "trickster")
             scene_score = self._best_scene_score(player.id)
             self._pending_score_results.append({
-                "coders_id": str(player.coders_id), "name": player.nick, "score": player.score,
+                # Keep the v1 shape without treating a room alias as a profile name.
+                "coders_id": str(player.coders_id), "name": "", "score": player.score,
                 "result": {
                     "match_id": self.match_id,
                     "case_code": str(self.case_profile.get("code", "BM-000")),
@@ -2629,8 +2652,10 @@ class Room:
         from app.services.passport import CaseResult
 
         pending = list(self._pending_score_results)
+        # Legacy intents also contain a room alias. Only the authenticated
+        # profile endpoints may update the public display name.
         results = await asyncio.gather(*(
-            persist_best_score(UUID(entry["coders_id"]), entry["name"], entry["score"], case_result=CaseResult(**entry["result"]))
+            persist_best_score(UUID(entry["coders_id"]), None, entry["score"], case_result=CaseResult(**entry["result"]))
             for entry in pending
         ), return_exceptions=True)
         completed = [entry for entry, result in zip(pending, results, strict=True) if not isinstance(result, BaseException)]
@@ -2892,6 +2917,7 @@ class Room:
             ],
             "me": {
                 "id": viewer.id,
+                "ranked": viewer.ranked,
                 "role": viewer.role,
                 "alive": viewer.alive,
                 "action_target": self.actions.get(viewer.id),
@@ -3295,7 +3321,7 @@ def welcome_message(room: Room, player: Player, resumed: bool) -> str:
             "nick": player.nick,
             "room": room.name,
             "player_key": player.key,
-            "signed_in": player.coders_id is not None,
+            "signed_in": player.seat_owner is not None,
             "resumed": resumed,
         },
         ensure_ascii=False,

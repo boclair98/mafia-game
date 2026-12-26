@@ -19,8 +19,10 @@ import CrossExaminationPanel, { type CommandFailure } from "@/components/CrossEx
 import FirstCaseCoach from "@/components/FirstCaseCoach";
 
 import type { GameState, PlayerState, Role, WelcomeMsg } from "@/lib/game";
-import { fetchGameStatus, fetchLeaderboard, fetchPassport, type GameStatus, type LeaderboardEntry, type Passport } from "@/lib/api";
-import { signInHref, useMe } from "@/lib/identity";
+import { fetchGameStatus, type GameStatus } from "@/lib/api";
+import { recordGuestFinish } from "@/lib/guestRecord";
+import { PassportModal, RankingModal } from "@/components/Records";
+import { useMe } from "@/lib/identity";
 import { getActiveChapter, getCaseNarrative, getEndingLine, getNarrativeLine, type CaseNarrative } from "@/lib/narrative";
 import { VoiceRoom, type VoiceSignal, type VoiceConfiguration, type VoiceConnection } from "@/lib/voice";
 import { type ConnStatus, GameSocket, gameSocketUrl } from "@/lib/ws";
@@ -40,7 +42,6 @@ type InstallPromptEvent = Event & {
   userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
 };
 
-type LocalStats = { games: number; wins: number; streak: number };
 type LegalPage = "terms" | "privacy" | "community";
 type JoinMode = Exclude<Route, "join">;
 const DRAFT_KEY = "black-midnight:entry-v2";
@@ -55,7 +56,7 @@ const admissionErrors = {
   removed_by_host: "방장이 좌석을 정리했습니다. 새 초대 코드를 확인하세요.",
   invalid_room: "방 코드가 올바르지 않습니다. 영문·숫자·붙임표 1~32자로 입력하세요.",
   invalid_nick: "이름을 확인해 주세요. 한글·영문·숫자 등 16자까지 사용할 수 있어요.",
-  duplicate_nick: "이미 사용 중인 이름입니다. 다른 이름으로 참가하세요. 로그인 중이라면 기존 탭을 확인하세요.",
+  duplicate_nick: "이미 사용 중인 이름이나 계정입니다. 게스트는 이름을 바꾸고, 회원은 처음 들어간 탭에서 이어가세요.",
   in_progress: "경기가 이미 시작됐습니다. 다음 대기실에서 다시 참가하세요.",
   expired: "이 방은 만료되어 복구할 수 없습니다. 닫고 홈으로 돌아가거나 새 코드를 입력하세요.",
   already_exists: "이미 사용 중인 코드입니다. 새 방 코드를 만들거나 홈에서 코드로 참가하세요.",
@@ -169,6 +170,7 @@ export default function GamePage() {
   const [joined, setJoined] = useState(false);
   const [route, setRoute] = useState<Route>("party");
   const [nick, setNick] = useState("");
+  const [seatNick, setSeatNick] = useState("");
   const [codes, setCodes] = useState<Record<Route, string>>({party: "", solo: "", first: "", join: ""});
   const [entryReady, setEntryReady] = useState(false);
   const [entryError, setEntryError] = useState("");
@@ -207,16 +209,13 @@ export default function GamePage() {
   const [copied, setCopied] = useState(false);
 
   const [installPrompt, setInstallPrompt] = useState<InstallPromptEvent | null>(null);
-  const [, setStats] = useState<LocalStats>({ games: 0, wins: 0, streak: 0 });
   const [tutorialOpen, setTutorialOpen] = useState(false);
   const [tutorialStep, setTutorialStep] = useState(0);
   const [joinOpen, setJoinOpen] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
   const [caseOpen, setCaseOpen] = useState(false);
   const [rankingOpen, setRankingOpen] = useState(false);
-  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[] | null>();
   const [passportOpen, setPassportOpen] = useState(false);
-  const [passport, setPassport] = useState<Passport | null>();
   const [networkStatus, setNetworkStatus] = useState<GameStatus | null>();
   const [voiceOn, setVoiceOn] = useState(true);
   const [voiceChatOn, setVoiceChatOn] = useState(false);
@@ -301,8 +300,10 @@ export default function GamePage() {
       if (invited) {
         if (!history.state?.entry) history.replaceState({ entry: "join" }, "");
         setRoute("join");
-        if (requested && name && sessionStorage.getItem(SEAT_KEY) === requested &&
+        const restoredNick = sessionStorage.getItem(SEAT_KEY + ":name") || name;
+        if (requested && restoredNick && sessionStorage.getItem(SEAT_KEY) === requested &&
             localStorage.getItem("black-midnight:terms-v1") === "1") {
+          setSeatNick(restoredNick);
           setRoom(requested);
           setJoinExisting(true);
           setJoinMode(requested.startsWith("first-") ? "first" : requested.startsWith("solo-") ? "solo" : "party");
@@ -312,10 +313,6 @@ export default function GamePage() {
         }
       } else if (params.get("view") === "passport") setPassportOpen(true);
       else if (params.get("view") === "ranking") setRankingOpen(true);
-      const savedStats = localStorage.getItem("black-midnight:stats");
-      if (savedStats) {
-        try { setStats(JSON.parse(savedStats) as LocalStats); } catch { localStorage.removeItem("black-midnight:stats"); }
-      }
       // Audio is part of the core case experience by default. v2 deliberately
       // ignores the old opt-out key so returning players get the new default;
       // a new explicit mute choice is still persisted below.
@@ -369,31 +366,6 @@ export default function GamePage() {
       window.removeEventListener("online", refreshWhenVisible);
     };
   }, [joined, refreshStatus]);
-
-  useEffect(() => {
-    if (!rankingOpen) return;
-    let active = true;
-    fetchLeaderboard().then(entries => { if (active) setLeaderboard(entries); }).catch(() => { if (active) setLeaderboard(null); });
-    return () => { active = false; };
-  }, [rankingOpen]);
-
-  useEffect(() => {
-    if (!identity?.coders_id || !passportOpen) {
-      return;
-    }
-    let active = true;
-    fetchPassport().then((data) => { if (active) setPassport(data); }).catch(() => { if (active) setPassport(null); });
-    return () => { active = false; };
-  }, [identity?.coders_id, passportOpen]);
-
-  useEffect(() => {
-    if (game?.phase !== "gameover") return;
-    const timer = window.setTimeout(() => {
-      fetchLeaderboard().then(setLeaderboard).catch(() => undefined);
-      if (identity?.coders_id) fetchPassport().then(setPassport).catch(() => undefined);
-    }, 900);
-    return () => window.clearTimeout(timer);
-  }, [game?.phase, identity?.coders_id]);
 
   useEffect(() => {
     if (!joined) return;
@@ -520,17 +492,7 @@ export default function GamePage() {
     if (previousPhase.current && previousPhase.current !== game.phase && "vibrate" in navigator && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
       navigator.vibrate(game.phase === "vote" || game.phase === "night" ? [70, 35, 70] : 45);
     }
-    if (game.phase === "gameover" && previousPhase.current !== "gameover" && localStorage.getItem("black-midnight:last-finish") !== game.phase_id) {
-      localStorage.setItem("black-midnight:last-finish", game.phase_id);
-      const won = (game.winner === "mafia" && game.me.role === "mafia")
-        || (game.winner === "citizen" && !["mafia", "trickster", "spectator"].includes(game.me.role))
-        || (game.winner === "trickster" && game.me.role === "trickster");
-      setStats((current) => {
-        const next = { games: current.games + 1, wins: current.wins + (won ? 1 : 0), streak: won ? current.streak + 1 : 0 };
-        localStorage.setItem("black-midnight:stats", JSON.stringify(next));
-        return next;
-      });
-    }
+    if (game.phase === "gameover") void recordGuestFinish(game);
     previousPhase.current = game.phase;
   }, [game]);
 
@@ -660,10 +622,10 @@ export default function GamePage() {
   }, [latestTipId, speakLine, voiceOn]);
 
   useEffect(() => {
-    if (!joined || !room || !nick) return;
+    if (!joined || !room || !seatNick) return;
     receivedPhaseRef.current = null;
     const key = getPlayerKey(room);
-    const socket = new GameSocket(gameSocketUrl(room, nick, key, joinExisting), {
+    const socket = new GameSocket(gameSocketUrl(room, seatNick, key, joinExisting, joinMode), {
       onStatus: (nextStatus) => {
         if (nextStatus !== "open") {
           voiceAccessRef.current = { scope: null, ids: [] };
@@ -685,6 +647,7 @@ export default function GamePage() {
         submitting.current = false;
         if (sessionStorage.getItem(SEAT_KEY) === room) {
           sessionStorage.removeItem(SEAT_KEY);
+          sessionStorage.removeItem(SEAT_KEY + ":name");
           setRoute("join");
           setCodes(prev => ({...prev, join: room}));
         }
@@ -698,6 +661,7 @@ export default function GamePage() {
             setVoiceScope(null);
           }
           sessionStorage.setItem(SEAT_KEY, room);
+          sessionStorage.setItem(SEAT_KEY + ":name", seatNick);
           setWelcome(msg as WelcomeMsg);
           // Only an authenticated resumed welcome can re-announce voice intent.
           if (voiceIntentRef.current) {
@@ -862,7 +826,7 @@ export default function GamePage() {
     });
     socketRef.current = socket;
     return () => socket.close();
-  }, [joined, room, nick, joinExisting]);
+  }, [joined, room, seatNick, joinExisting, joinMode]);
 
   // A solo room is a deliberate one-tap path: once the socket confirms the
   // lobby, the host immediately asks the server to seat the AI cast and start
@@ -922,12 +886,15 @@ export default function GamePage() {
     setJoinMode(route === "join" ? "party" : route);
     setNotice("");
     localStorage.setItem("black-midnight:terms-v1", "1");
-    localStorage.setItem("black-midnight:nick", safeNick);
+    if (!identity) {
+      localStorage.setItem("black-midnight:nick", safeNick);
+      setNick(safeNick);
+    }
     const query = new URLSearchParams({ room: safeRoom });
     if (route === "solo" || route === "first") query.set("mode", route);
     history.replaceState(null, "", `?${query.toString()}`);
     soloLaunchRef.current = false;
-    setNick(safeNick);
+    setSeatNick(safeNick);
     setRoom(safeRoom);
     setStatus("connecting");
     setJoinOpen(false);
@@ -937,6 +904,7 @@ export default function GamePage() {
   const cancelJoin = (home = false) => {
     submitting.current = false;
     sessionStorage.removeItem(SEAT_KEY);
+    sessionStorage.removeItem(SEAT_KEY + ":name");
     history.replaceState(null, "", location.pathname);
     voiceIntentRef.current = false;
     voiceConfigurationRef.current = null;
@@ -1509,8 +1477,8 @@ export default function GamePage() {
           onConsent={setTermsAccepted} onSubmit={submitJoin} onClose={() => { history.replaceState(null, "", location.pathname); setJoinOpen(false); }}
           install={installPrompt && <button className="install-button" type="button" onClick={installApp}><Smartphone size={16} /> 홈 화면에 앱 설치</button>} />}
         {tutorialOpen && <TutorialModal onStart={() => { closeTutorial(); openEntry("first"); }} step={tutorialStep} setStep={setTutorialStep} onClose={closeTutorial} />}
-        {rankingOpen && <RankingModal entries={leaderboard} signedIn={Boolean(identity)} onClose={() => setRankingOpen(false)} />}
-        {passportOpen && <PassportModal passport={passport} signedIn={Boolean(identity)} onClose={() => setPassportOpen(false)} />}
+        {rankingOpen && <RankingModal identity={identity} onClose={() => setRankingOpen(false)} />}
+        {passportOpen && <PassportModal identity={identity} onClose={() => setPassportOpen(false)} />}
         {settingsOpen && <SettingsModal voiceOn={voiceOn} soundOn={soundOn} onVoice={toggleVoice} onSound={toggleSound} onLegal={setLegalPage} onClose={() => setSettingsOpen(false)} />}
         {legalPage && <LegalModal page={legalPage} onClose={() => history.state?.legal ? history.back() : setLegalPage(null)} />}
       </main>
@@ -1804,8 +1772,8 @@ export default function GamePage() {
       {tutorialOpen && <TutorialModal step={tutorialStep} setStep={setTutorialStep} onClose={closeTutorial} />}
       {inviteOpen && inviteAllowed && <InviteModal room={room} online={game.players.filter((player) => player.connected).length} copied={copied} failed={inviteError} link={inviteLink()} onClose={() => setInviteOpen(false)} onCopy={copyInvite} onShare={shareInvite} onPoster={() => createPoster("invite")} />}
       {caseOpen && <CaseFileModal game={game} room={room} onClose={() => setCaseOpen(false)} onCopy={copyCaseFile} />}
-      {rankingOpen && <RankingModal entries={leaderboard} signedIn={Boolean(identity)} onClose={() => setRankingOpen(false)} />}
-      {passportOpen && <PassportModal passport={passport} signedIn={Boolean(identity)} onClose={() => setPassportOpen(false)} />}
+      {rankingOpen && <RankingModal identity={identity} result={game?.phase === "gameover"} onClose={() => setRankingOpen(false)} />}
+      {passportOpen && <PassportModal identity={identity} result={game?.phase === "gameover"} guestSeat={game?.me.ranked === false && game.me.role !== "spectator"} onClose={() => setPassportOpen(false)} />}
       {settingsOpen && <SettingsModal voiceOn={voiceOn} soundOn={soundOn} onVoice={toggleVoice} onSound={toggleSound} onLegal={setLegalPage} onClose={() => setSettingsOpen(false)} />}
       {legalPage && <LegalModal page={legalPage} onClose={() => setLegalPage(null)} />}
       {reportTarget && <ReportModal target={reportTarget.name} reason={reportReason} setReason={setReportReason} onSubmit={submitReport} onBlock={() => { blockPlayer(reportTarget.id, reportTarget.name); setReportTarget(null); }} onClose={() => setReportTarget(null)} />}
@@ -1992,61 +1960,6 @@ function SettingsModal({ voiceOn, soundOn, onVoice, onSound, onLegal, onClose }:
 
 function ReportModal({ target, reason, setReason, onSubmit, onBlock, onClose }: { target: string; reason: string; setReason: (reason: string) => void; onSubmit: (event: FormEvent) => void; onBlock: () => void; onClose: () => void }) {
   return <div className="safety-backdrop" role="dialog" aria-modal="true" aria-label={`${target} 신고`}><form className="safety-modal report-modal" onSubmit={onSubmit}><button type="button" className="safety-close" aria-label="닫기" onClick={onClose}><X size={18} /></button><header><Flag size={25} /><small>PLAYER SAFETY</small><h2>{target}님 신고</h2><p>신고는 운영 검토 대상으로 접수됩니다. 즉시 보이지 않게 하려면 차단도 함께 사용하세요.</p></header><label>신고 사유<select value={reason} onChange={(event) => setReason(event.target.value)}><option>괴롭힘 또는 혐오 발언</option><option>성적이거나 부적절한 콘텐츠</option><option>개인정보 노출 또는 위협</option><option>스팸 또는 고의적인 게임 방해</option><option>기타 운영 정책 위반</option></select></label><div className="report-actions"><button type="button" className="secondary-button" onClick={onBlock}><Ban size={15} />즉시 차단</button><button className="danger-button"><Flag size={15} />신고 접수</button></div></form></div>;
-}
-
-function RankingModal({ entries, signedIn, onClose }: { entries: LeaderboardEntry[] | null | undefined; signedIn: boolean; onClose: () => void }) {
-  return (
-    <div className="ranking-backdrop" role="dialog" aria-modal="true" aria-label="명예의 전당">
-      <section className="ranking-modal">
-        <button className="ranking-close" onClick={onClose} aria-label="랭킹 닫기"><X size={19} /></button>
-        <header><Trophy size={28} /><span>BLACK MIDNIGHT / SEASON RANKING</span><h2>명예의 전당</h2><p>로그인한 수사관의 최고 점수 상위 10명을 보여줍니다.</p></header>
-        <div className="ranking-list">{entries === undefined && <p role="status">랭킹을 불러오는 중…</p>}{entries === null && <p role="alert">랭킹을 불러오지 못했습니다. 닫고 다시 열어 주세요.</p>}{entries?.length === 0 && <div className="ranking-empty">아직 기록된 요원이 없습니다.<br />첫 번째 사건을 해결해 이름을 남겨보세요.</div>}{entries?.slice(0, 10).map((entry, index) => <div className={index < 3 ? `podium rank-${index + 1}` : ""} key={`${entry.name}-${index}`}><b>{String(index + 1).padStart(2, "0")}</b><span><strong>{entry.name}</strong><small>{new Date(entry.updated_at).toLocaleDateString("ko-KR")} 갱신</small></span><em>{entry.best_score} PTS</em></div>)}</div>
-        {!signedIn && <a className="ranking-signin" href={signInHref(location.search ? undefined : "/?view=ranking")}>로그인하고 내 최고 점수 기록하기</a>}
-      </section>
-    </div>
-  );
-}
-
-function PassportModal({ passport, signedIn, onClose }: { passport: Passport | null | undefined; signedIn: boolean; onClose: () => void }) {
-  const investigator = passport?.investigator;
-  const xpPercent = investigator
-    ? Math.min(100, Math.round((investigator.level_xp / Math.max(1, investigator.next_level_xp)) * 100))
-    : 0;
-  const winnerLabel = (winner: string) => winner === "mafia" ? "마피아 팀" : winner === "trickster" ? "광대 단독" : winner === "citizen" ? "시민 팀" : "미정";
-  const modeLabel = (mode: string) => mode === "solo" ? "혼자 수사" : "친구와 함께";
-  return (
-    <div className="passport-backdrop" role="dialog" aria-modal="true" aria-label="수사관 패스포트" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-      <section className="passport-modal">
-        <button className="passport-close" type="button" onClick={onClose} aria-label="패스포트 닫기"><X size={19} /></button>
-        <header className="passport-header">
-          <div className="passport-header-icon"><Award size={24} /></div>
-          <div><span>BLACK MIDNIGHT / INVESTIGATOR ID</span><h2>수사관 패스포트</h2><p>완주한 경기 점수(최대 250)에 승리 50, 장면 복원 67점 이상 20, 소셜 행동 10을 더해 판당 20~300 XP를 받습니다.</p></div>
-        </header>
-        {!signedIn ? (
-          <div className="passport-gate"><LockKeyhole size={27} /><h3>기록을 봉인하려면 로그인하세요</h3><p>게스트의 전적은 이 기기에만 남습니다. 로그인한 경기부터 XP·배지·최고 점수와 결과 요약을 계정에 저장합니다.</p><a className="primary-button" href={signInHref(location.search ? undefined : "/?view=passport")}>로그인하고 패스포트 열기 <ChevronRight size={16} /></a></div>
-        ) : !passport || !investigator ? (
-          <div className="passport-loading"><Sparkles size={20} />{passport === null ? "기록 조회에 실패했습니다. 닫고 다시 열어 주세요." : "패스포트 기록을 불러오는 중…"}</div>
-        ) : (
-          <div className="passport-body">
-            <section className="passport-hero">
-              <div className="passport-rank-mark"><small>FIELD RANK</small><b>{String(investigator.level).padStart(2, "0")}</b><span>LV</span></div>
-              <div className="passport-hero-copy"><span>수사관 {investigator.display_name}</span><h3>레벨 {investigator.level} · {investigator.current_streak > 0 ? `${investigator.current_streak}일 연속 출석 중` : "첫 사건을 기다리는 중"}</h3><p>다음 레벨까지 {Math.max(0, investigator.next_level_xp - investigator.level_xp)} XP</p><div className="passport-xp-bar"><i style={{ width: `${xpPercent}%` }} /></div><small>{investigator.level_xp} / {investigator.next_level_xp} XP</small></div>
-            </section>
-            <div className="passport-stats">
-              <div><small>완주 사건</small><b>{investigator.cases_played}</b><span>끝까지 닫은 파일</span></div>
-              <div><small>승리 사건</small><b>{investigator.cases_won}</b><span>승률 {investigator.cases_played ? Math.round((investigator.cases_won / investigator.cases_played) * 100) : 0}%</span></div>
-              <div><small>최고 점수</small><b>{investigator.best_score}</b><span>명예의 전당 기준</span></div>
-              <div><small>최장 출석</small><b>{investigator.best_streak}일</b><span>다시 돌아온 기록</span></div>
-            </div>
-            <section className="passport-section passport-missions"><div className="passport-section-heading"><span><Sparkles size={15} />TODAY&apos;S CASEWORK</span><small>매일 00:00 UTC 갱신</small></div><h3>오늘의 사건 목표</h3><div className="passport-mission-list">{passport.daily_missions.map((mission) => <article key={mission.id} className={mission.complete ? "complete" : ""}><span className="passport-mission-check">{mission.complete ? <Check size={15} /> : <span>{mission.progress}/{mission.target}</span>}</span><div><b>{mission.title}</b><p>{mission.copy}</p></div><em>{mission.complete ? "완료" : `${mission.progress}/${mission.target}`}</em></article>)}</div></section>
-            <section className="passport-section"><div className="passport-section-heading"><span><Award size={15} />BADGE CASE</span><small>{passport.badges.filter((badge) => badge.unlocked).length}/{passport.badges.length} 해금</small></div><h3>수사 배지</h3><div className="passport-badges">{passport.badges.map((badge) => <article key={badge.id} className={badge.unlocked ? "unlocked" : "locked"}>{badge.unlocked ? <Award size={18} /> : <LockKeyhole size={17} />}<div><b>{badge.title}</b><p>{badge.copy}</p></div></article>)}</div></section>
-            <section className="passport-section passport-recent"><div className="passport-section-heading"><span><BookOpen size={15} />CASE ARCHIVE</span><small>최근 {passport.recent_cases.length}건</small></div><h3>최근 사건 기록</h3>{passport.recent_cases.length === 0 ? <div className="passport-empty"><BookOpen size={22} /><p>아직 닫힌 사건 파일이 없습니다.<br />첫 사건을 완주하면 이곳에 기록됩니다.</p></div> : <div className="passport-case-list">{passport.recent_cases.map((run) => <article key={run.id}><div className="passport-case-grade">{run.grade}</div><div className="passport-case-copy"><b>{run.case_title}</b><span>{run.case_code} · {modeLabel(run.mode)} · {new Date(run.completed_at).toLocaleDateString("ko-KR")}</span></div><div className="passport-case-score"><b>{run.score} PTS</b><small>{winnerLabel(run.winner)} · +{run.xp_earned} XP</small></div></article>)}</div>}</section>
-            <p className="passport-footnote"><LockKeyhole size={13} />현재 패스포트는 순수 진행 기록입니다. 이후 추가될 외형·시즌·호스트 기능도 승패나 역할 능력에는 영향을 주지 않습니다.</p>
-          </div>
-        )}
-      </section>
-    </div>
-  );
 }
 
 function PrivateLeadCard({ lead, canReveal, onReveal }: { lead: NonNullable<GameState["me"]["private_lead"]>; canReveal: boolean; onReveal: () => void }) {

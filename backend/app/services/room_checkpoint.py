@@ -64,6 +64,14 @@ def encode_room(room, *, saved_at: float | None = None) -> dict:
     body = {name: getattr(room, name) for name in ROOM_FIELDS}
     body.update({name: list(getattr(room, name)) for name in DEQUES})
     body.update({name: sorted(getattr(room, name)) for name in SETS})
+    # This v1 extension lives only in the private checkpoint. Never put
+    # account identifiers in scene_results, which old apps may project.
+    reservations = {
+        player.id: str(player.next_member_id)
+        for player in room.players.values() if player.next_member_id is not None
+    }
+    if reservations:
+        body["case_solution"] = {**room.case_solution, "_next_members": reservations}
     # Keep the strict v1 player schema readable on rollback. Like best_score,
     # social_actions is optional per-seat result metadata. A count alone has
     # no round so legacy servers never count it as a submitted reconstruction.
@@ -132,6 +140,28 @@ def _restore_activity(room) -> None:
             retained[pid] = retained.get(pid, 0) + 1
     for pid, player in room.players.items():
         player.social_actions = max(player.social_actions, min(MAX_SOCIAL_ACTIONS, retained.get(pid, 0)))
+
+
+def _restore_reservations(room) -> None:
+    if "_next_members" not in room.case_solution:
+        return
+    room.case_solution = dict(room.case_solution)
+    reservations = room.case_solution.pop("_next_members")
+    if not isinstance(reservations, dict) or room.phase == "lobby":
+        raise InvalidCheckpoint("checkpoint_next_members")
+    owners = {p.coders_id for p in room.players.values() if p.coders_id is not None}
+    for pid, value in reservations.items():
+        player = room.players.get(pid)
+        if not player or player.is_bot or player.coders_id is not None or not isinstance(value, str):
+            raise InvalidCheckpoint("checkpoint_next_member")
+        try:
+            owner = UUID(value)
+        except ValueError:
+            raise InvalidCheckpoint("checkpoint_next_member") from None
+        if owner in owners:
+            raise InvalidCheckpoint("checkpoint_duplicate_member")
+        owners.add(owner)
+        player.next_member_id = owner
 
 
 def decode_room(payload: dict):
@@ -211,6 +241,7 @@ def decode_room(payload: dict):
         keys.add(player.key)
         room.players[player.id] = player
     _restore_activity(room)
+    _restore_reservations(room)
     ids = set(room.players)
     if room.round < 0 or any(key not in ids or not isinstance(value, str) or value not in ids for key, value in room.actions.items()):
         raise InvalidCheckpoint("checkpoint_action_identity")

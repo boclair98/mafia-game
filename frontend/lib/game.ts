@@ -126,6 +126,7 @@ export type GameState = {
   voice_scope: string | null;
   me: {
     id: string;
+    ranked?: boolean; // Seat eligibility for this match, not confirmation of a DB write.
     role: Role;
     alive: boolean;
     action_target: string | null;

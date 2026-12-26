@@ -13,8 +13,9 @@ const BACKOFF_CAP_MS = 8_000;
 // forever when a proxy or websocket upgrade is genuinely unavailable.
 const CONNECT_TIMEOUT_MS = 45_000;
 
-export function gameSocketUrl(room: string, nick: string, key: string, joinOnly = false): string {
+export function gameSocketUrl(room: string, nick: string, key: string, joinOnly = false, mode: "first" | "solo" | "party" = "party"): string {
   const query = new URLSearchParams({ room, nick, key, strict: "true", [joinOnly ? "join_only" : "create_only"]: "true" });
+  if (!joinOnly && mode !== "party") query.set("start_ai", mode);
   // `next dev` can't proxy WebSockets (PLATFORM.md), so in local dev we
   // hit the backend's published port directly. In production nginx
   // proxies /api/ws on this same origin with Upgrade headers.
@@ -154,6 +155,7 @@ export class GameSocket {
         // Never recreate an expired room while trying to recover a seat.
         const resume = new URL(this.url);
         resume.searchParams.delete("create_only");
+        resume.searchParams.delete("start_ai");
         resume.searchParams.set("join_only", "true");
         this.url = resume.href;
       }

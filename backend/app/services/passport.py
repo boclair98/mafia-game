@@ -137,19 +137,20 @@ def serialize_profile(
     badges = _normalise_badges(profile.unlocked_badges)
     level = level_for_xp(profile.xp)
     level_floor = (level - 1) * 500
+    streak_active = profile.last_play_date in {current_date, current_date - timedelta(days=1)}
     return {
         "investigator": {
             "display_name": user.display_name,
             "level": level,
             "xp": profile.xp,
-            "level_xp": profile.xp - level_floor,
-            "next_level_xp": next_level_xp(level) - level_floor,
+            "level_xp": profile.xp - level_floor if level < 100 else 0,
+            "next_level_xp": next_level_xp(level) - level_floor if level < 100 else 0,
             "cases_played": profile.cases_played,
             "cases_won": profile.cases_won,
             "solo_cases": profile.solo_cases,
             "party_cases": profile.party_cases,
             "best_score": profile.best_score,
-            "current_streak": profile.current_streak,
+            "current_streak": profile.current_streak if streak_active else 0,
             "best_streak": profile.best_streak,
         },
         "daily_missions": [
@@ -243,7 +244,11 @@ async def record_case_result(
         badges.append("timeline-analyst")
     if result.social_actions > 0:
         badges.append("social-detective")
-    if result.mode == "solo":
+    # The v1 settlement format uses solo for both AI modes. Only the match
+    # report identifies a guided game, independently of account achievements.
+    archive_mode = "first" if result.mode == "solo" and "first-case" in result.badges else result.mode
+    solo = archive_mode in {"first", "solo"}
+    if solo:
         badges.append("solo-survivor")
     if streak >= 3:
         badges.append("streak-three")
@@ -252,8 +257,8 @@ async def record_case_result(
     profile.xp += result.xp_earned
     profile.cases_played += 1
     profile.cases_won += int(result.won)
-    profile.solo_cases += int(result.mode == "solo")
-    profile.party_cases += int(result.mode != "solo")
+    profile.solo_cases += int(solo)
+    profile.party_cases += int(not solo)
     profile.best_score = max(profile.best_score, result.score)
     profile.current_streak = streak
     profile.best_streak = max(profile.best_streak, streak)
@@ -270,7 +275,7 @@ async def record_case_result(
             match_id=match_id,
             case_code=result.case_code,
             case_title=result.case_title,
-            mode=result.mode,
+            mode=archive_mode,
             winner=result.winner,
             score=result.score,
             grade=result.grade[:2] or "C",
