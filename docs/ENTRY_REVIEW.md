@@ -48,3 +48,9 @@ Gemini 연결은 텍스트 전용이었다. Neon을 지정하거나 원격 플�
 - 홈·입장·경기 화면은 frontend/app의 layout.tsx, page.tsx, entry.css, match.css와 components의 MidnightLanding, midnight-landing.css, EntryPanel, FirstCaseCoach, MatchReview에서 처리한다. lib의 api, game, voice, ws는 REST 상태와 실시간 접속·발언 계약을 담는다.
 - backend/app의 game.py, routes/ws.py, routes/leaderboard.py, services/passport.py, services/room_store.py에서 상태 전이·조회·정산·복구를 변경했다. 새 DB 스키마는 필요 없다.
 - backend/tests, frontend/e2e, frontend/tests의 회귀 검사와 로컬 플레이 도구를 추가·수정했다. README, design.md, docs의 개인정보·복구·검수 문서 및 review 폴더의 전후 화면을 함께 관리한다.
+
+## Coders.kr에서 본 화면
+
+원본·포크의 첫 개편 커밋 02e1d03을 동기화한 뒤 첫 배포 f2c6531f-ce6c-4cee-b94c-e7faae28f107이 ready에 도달했다. /api/health와 /api/health/live는 200과 ok, /api/status는 200과 online을 반환했다. [GitHub 검사](https://github.com/boclair98/mafia-game/actions/runs/51990341948)도 통과했다. 360·390·768·1363·1366·1440px에서 홈과 입장 창, 가이드 마지막 장에서 첫 사건 시작, 초대 링크 우선, 후원 문구와 입장 중 숨김을 확인했다. 운영에서 게임은 제출하지 않았다.
+
+390px에서 [고정 위젯이 가린 문장](review/support-before.jpg)을 발견해 [푸터 아래 배치](review/support-after.jpg)로 수정했다. 후자는 같은 운영 페이지에 CSS 수정안을 주입한 비교 화면이다. 테스트용 입장과 진행 중인 역할의 접근을 방해하지 않도록 경기와 대화상자에서는 숨긴다.
